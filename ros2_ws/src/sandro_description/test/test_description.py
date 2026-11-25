@@ -144,6 +144,12 @@ def test_camera_frames_agree_with_the_cad_and_the_perception_mount():
     assert all(abs(a - b) < 1e-4 for a, b in zip(measured, offset)), (measured, offset)
     assert abs(mount["pitch_rad"] - pitch) < 1e-4
     assert mount["roll_rad"] == 0.0 and mount["yaw_rad"] == 0.0
+    # The odometry gives base_link's pose from the IMU's: the inverse of imu_mount.
+    odom = yaml.safe_load(perception.read_text())["height_profile"]["ros__parameters"]["odom"]
+    imu = description.find("./joint[@name='imu_mount']")
+    assert imu.find("parent").get("link") == odom["base_frame"] and imu.find("origin").get("rpy") is None
+    imu_xyz = [float(v) for v in imu.find("origin").get("xyz").split()]
+    assert all(abs(a + b) < 1e-6 for a, b in zip(odom["base_in_imu_m"], imu_xyz))
 
 
 def test_real_imu_mount_yaw_matches_the_cad_chip():

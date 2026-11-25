@@ -52,3 +52,27 @@ height_profile:
     map:
       cell_m: 0.04
       max_age_s: 8.0
+    odom:
+      # /odom and the odom -> base_link transform: wheel odometry with the
+      # IMU's attitude (its yaw drifts slowly; nothing corrects it yet). Runs
+      # without a camera. One node only may publish this transform.
+      publish_hz: 50.0          # 0: neither
+      publish_tf: true
+      frame: odom
+      base_frame: base_link
+      # base_link's origin in the IMU's frame: the inverse of the URDF's
+      # imu_mount (sandro_description test_description.py checks it).
+      base_in_imu_m: [0.027, 0.0, -0.070]
+    local_map:
+      # /local_map (the floor map as free / obstacle / unknown cells, in
+      # odom) and /clear_ahead (m of straight driving before the track meets
+      # an obstacle). An obstacle is a floor height change of more than step_m
+      # between neighbouring cells, or between two cells up to gap_m apart
+      # with nothing seen between them (the floor an edge hides), allowing
+      # `slope` m per m. Not tuned on the robot yet.
+      publish_hz: 5.0           # 0: neither
+      step_m: 0.05
+      gap_m: 0.6
+      slope: 0.15
+      corridor_margin_m: 0.08   # each side of the track, for /clear_ahead
+      clear_max_m: 2.0          # /clear_ahead when nothing is in the way

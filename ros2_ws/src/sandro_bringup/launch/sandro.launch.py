@@ -267,21 +267,29 @@ def _setup(context):
         else:
             actions.append(LogInfo(msg="joy unavailable; teleop skipped."))
 
-    # The depth camera and the terrain profile (sandro_perception): beside the
-    # control path, which neither reads it yet nor waits for it.
-    if _truth(LaunchConfiguration("camera").perform(context)):
+    # sandro_perception, beside the control path, which neither reads it nor
+    # waits for it: odom:=true starts its node for the odometry (/odom and the
+    # odom -> base_link transform, from the wheels and the IMU: any hardware);
+    # camera:=true starts the node and the D435, which adds the local obstacle
+    # map and the terrain profile.
+    camera = _truth(LaunchConfiguration("camera").perform(context))
+    if camera or _truth(LaunchConfiguration("odom").perform(context)):
         perception = _package("sandro_perception")
-        if perception and hardware == "real":
+        if perception:
             params = [os.path.join(perception, "config", "perception.yaml")]
             if extra_params:
                 params.append(extra_params)
             actions.append(Node(package="sandro_perception", executable="height_profile",
                                 name="height_profile", parameters=params, output="screen"))
-            actions.append(Node(package="realsense2_camera", executable="realsense2_camera_node",
-                                namespace="camera", name="camera", parameters=params, output="screen"))
+            if camera and hardware == "real":
+                actions.append(Node(package="realsense2_camera", executable="realsense2_camera_node",
+                                    namespace="camera", name="camera", parameters=params,
+                                    output="screen"))
+            elif camera:
+                actions.append(LogInfo(msg="camera:=true needs hardware:=real: no camera is "
+                                           "started, the odometry runs without it."))
         else:
-            actions.append(LogInfo(msg="camera:=true needs hardware:=real and sandro_perception; "
-                                       "no camera is started."))
+            actions.append(LogInfo(msg="sandro_perception is not installed; no odometry, no camera."))
 
     if rviz and not headless:
         if _package("rviz2"):
@@ -327,8 +335,14 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "camera", default_value="false",
-            description="real only: start the D435 (depth 424x240 at 15 Hz) and the terrain "
-                        "profile ahead of the wheels, /terrain_profile (sandro_perception)",
+            description="real only: start the D435 (depth 424x240 at 15 Hz) with the odometry, "
+                        "the local obstacle map (/local_map, /clear_ahead) and the terrain "
+                        "profile (sandro_perception)",
+        ),
+        DeclareLaunchArgument(
+            "odom", default_value="false",
+            description="start the odometry (/odom and the odom -> base_link transform, from the "
+                        "wheels and the IMU; sandro_perception). camera:=true includes it",
         ),
         DeclareLaunchArgument("teleop", default_value="true"),
         DeclareLaunchArgument("rviz", default_value="true"),

@@ -117,6 +117,16 @@ class Settings:
     # obstacle then reads as one, not as a hole in the map.
     obstacle_m: float = 0.07
     shadow_m: float = 0.6
+    # The local map (`local_map()`): a cell is an obstacle where the floor changes by more
+    # than step_m to a neighbouring cell, a kerb, a wall's foot or the edge of a drop. A
+    # slope is not one. The camera does not see the floor just behind an edge it looks
+    # down over, so two known cells with only unknown ones between them, up to gap_m
+    # apart, are compared as well, allowing `slope` (m per m) over the gap.
+    # `clear_ahead()` looks along a corridor this much wider than the track on each side.
+    step_m: float = 0.05
+    gap_m: float = 0.6
+    slope: float = 0.15
+    corridor_margin_m: float = 0.08
 
 
 def leg_forward_kinematics(theta_inner, theta_outer, body: Body):
@@ -185,6 +195,7 @@ class HeightProfile:
         self.axles = axles({"right_motor_inner": 0.41, "right_motor_outer": 0.22,
                             "left_motor_inner": 0.22, "left_motor_outer": 0.41}, s.body)
         self.time = None
+        self.speed = self.yaw_rate = 0.0               # of the axle midpoint along the heading; of the body
         self._history: list[tuple] = []                # (t, x, y, z, roll, pitch, yaw) of the body origin
         self._rays = None                              # per intrinsics
         self.images = 0
@@ -204,14 +215,18 @@ class HeightProfile:
         origin, r = self._origin()
         return (self.axles @ r.T)[:, :2] + origin[:2]
 
-    def update_state(self, t: float, joints: dict, wheel_velocity, quaternion_xyzw, pitch_rate: float) -> None:
+    def update_state(self, t: float, joints: dict, wheel_velocity, quaternion_xyzw, pitch_rate: float,
+                     yaw_rate: float = 0.0) -> None:
         """One sample of the robot's state. wheel_velocity: (right, left) rad/s, positive rolling
-        forward; quaternion: the IMU's body-to-world attitude; pitch_rate: its gyro y, rad/s."""
+        forward; quaternion: the IMU's body-to-world attitude; pitch_rate, yaw_rate: its gyro
+        y and z, rad/s (the yaw rate is only passed on, in the odometry's twist)."""
         roll, pitch, yaw = euler(quaternion_xyzw)
+        self.yaw_rate = yaw_rate
         if self.time is not None and 0.0 < t - self.time < 0.5:
             dt = t - self.time
             # The wheels turn relative to the body: add its pitch rate (as the WBC's forward speed).
             speed = self.s.body.wheel_radius_m * (0.5 * (wheel_velocity[0] + wheel_velocity[1]) + pitch_rate)
+            self.speed = speed
             heading = self.yaw + 0.5 * math.remainder(yaw - self.yaw, 2 * math.pi)
             self.x += speed * math.cos(heading) * dt
             self.y += speed * math.sin(heading) * dt
@@ -244,6 +259,13 @@ class HeightProfile:
         mix = lambda i: a[i] + w * (b[i] - a[i])
         yaw = a[6] + w * math.remainder(b[6] - a[6], 2 * math.pi)
         return np.array([mix(1), mix(2), mix(3)]), rotation(mix(4), mix(5), yaw)
+
+    def pose(self, offset_m=(0.0, 0.0, 0.0)):
+        """The odometry: (position, (roll, pitch, yaw)) in the floor frame of the point at
+        `offset_m` in the body (IMU) frame. The frame starts at the axle midpoint on the
+        floor, x along the IMU's yaw zero, z up from the floor the wheels started on."""
+        origin, r = self._origin()
+        return origin + r @ np.asarray(offset_m, dtype=float), (self.roll, self.pitch, self.yaw)
 
     # Map ----------------------------------------------------------------
 
@@ -363,6 +385,60 @@ class HeightProfile:
         (slope_x, slope_y, offset), *_ = np.linalg.lstsq(basis, z[use], rcond=None)
         # A camera that really looks further down than the mount says sees the floor rise ahead.
         return float(math.atan(slope_x)), float(math.atan(slope_y)), float(offset), int(use.sum())
+
+    # The local map --------------------------------------------------------
+
+    def local_map(self, t: float | None = None):
+        """The map's window around the robot, for driving: (cells, corner). `cells` [n, n]
+        is indexed [along x, along y] of the floor frame: -1 unknown, 0 free, 100 obstacle
+        (Settings.step_m); `corner` is the (x, y) of cell [0, 0]'s low corner."""
+        s = self.s
+        t = self.time if t is None else t
+        n = s.cells
+        origin, r = self._origin()
+        centre = origin[:2] + s.window_ahead_m * r[:2, 0]
+        i = int(math.floor(centre[0] / s.cell_m)) - n // 2 + np.arange(n, dtype=np.int64)
+        j = int(math.floor(centre[1] / s.cell_m)) - n // 2 + np.arange(n, dtype=np.int64)
+        slot = np.ix_(i % n, j % n)
+        known = ((self.key_i[slot] == i[:, None]) & (self.key_j[slot] == j[None, :])
+                 & (t - self.seen[slot] <= s.max_age_s))
+        height = self.height[slot]
+        obstacle = np.zeros((n, n), dtype=bool)
+        for axis in (0, 1):
+            h, k, hit = (np.moveaxis(v, axis, 0) for v in (height, known, obstacle))
+            between = np.ones((n - 1, n), dtype=bool)       # nothing known between the pair
+            for gap in range(1, int(round(s.gap_m / s.cell_m)) + 1):
+                m = n - gap
+                between = between[:m] & (~k[gap - 1:n - 1] if gap > 1 else True)
+                edge = (k[:m] & k[gap:] & between
+                        & (np.abs(h[:m] - h[gap:]) > s.step_m + s.slope * (gap - 1) * s.cell_m))
+                hit[:m] |= edge
+                hit[gap:] |= edge
+        cells = np.where(obstacle, 100, np.where(known, 0, -1)).astype(np.int8)
+        return cells, (float(i[0] * s.cell_m), float(j[0] * s.cell_m))
+
+    def clear_ahead(self, local=None, max_m: float = 2.0) -> float:
+        """How far the robot can drive straight on before its track (plus
+        Settings.corridor_margin_m each side) meets an obstacle cell of `local` (a
+        local_map() result; taken now when None): m from the wheels' contact line, max_m
+        when nothing is in the way. Unknown floor does not count: the camera never sees
+        the first 0.35 m."""
+        s = self.s
+        cells, corner = self.local_map() if local is None else local
+        heading = np.array([math.cos(self.yaw), math.sin(self.yaw)])
+        left = np.array([-heading[1], heading[0]])
+        half = s.body.half_track_m + s.corridor_margin_m
+        along = np.arange(0.5 * s.cell_m, max_m, 0.5 * s.cell_m)
+        across = np.linspace(-half, half, 2 * int(math.ceil(2 * half / s.cell_m)) + 1)
+        points = (np.array([self.x, self.y]) + along[:, None, None] * heading
+                  + across[None, :, None] * left)
+        i = np.floor((points[..., 0] - corner[0]) / s.cell_m).astype(np.int64)
+        j = np.floor((points[..., 1] - corner[1]) / s.cell_m).astype(np.int64)
+        inside = (i >= 0) & (i < s.cells) & (j >= 0) & (j < s.cells)
+        blocked = np.zeros(inside.shape, dtype=bool)
+        blocked[inside] = cells[i[inside], j[inside]] == 100
+        rows = np.flatnonzero(blocked.any(1))
+        return float(along[rows[0]]) if len(rows) else float(max_m)
 
     # Output -------------------------------------------------------------
 

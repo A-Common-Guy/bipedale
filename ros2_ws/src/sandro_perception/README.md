@@ -1,17 +1,41 @@
 # sandro_perception
 
-Sandro's eyes. A RealSense D435 sits on the front bracket (its depth origin
-114 mm ahead of the IMU, looking 20 degrees down since 2026-11-18: the CAD
-camera, `config/perception.yaml`) and, for now, on the Raspberry Pi's USB 3
-port. This package turns its depth images into the one thing the balance
-policies will read: the **terrain profile**, the floor height at eight points
-ahead of each wheel.
+Where Sandro is and what is around it, from what the robot already carries:
+the wheel encoders, the IMU and a RealSense D435 on the front bracket (its
+depth origin 114 mm ahead of the IMU, looking 20 degrees down:
+`config/perception.yaml`), for now on the Raspberry Pi's USB 3 port.
 
-Nothing here commands the robot. The camera policies (`rl_agile_step` and
-its successors) read the profile; every other controller ignores it. The
-control loop keeps its priority: depth runs at 424 x 240 and
-15 Hz, an image costs about 8 ms on the Pi 4, and the 300 Hz topics are
-sampled at 50 Hz without waking an executor.
+One node, `height_profile`, publishes:
+
+| topic | what |
+| --- | --- |
+| `/odom`, tf `odom` -> `base_link` | wheel odometry with the IMU's attitude, 50 Hz. Needs no camera (`odom:=true`) |
+| `/local_map` | `nav_msgs/OccupancyGrid` in `odom`, 5 Hz: the 2.56 m window of 4 cm cells around the robot, free / obstacle / unknown |
+| `/clear_ahead` | `std_msgs/Float32`, 5 Hz: m the robot can drive straight on before its track meets an obstacle (2.0: nothing in the way) |
+| `/terrain_profile` | the floor height ahead of each wheel, below. Read by the camera policies (`rl_agile_step` and its successors) only |
+
+Nothing here commands the robot, and the control loop keeps its priority:
+depth runs at 424 x 240 and 15 Hz, an image costs about 8 ms on the Pi 4, and
+the 300 Hz topics are sampled at 50 Hz without waking an executor.
+
+## Odometry and the local map
+
+- **Odometry.** The axle midpoint advances by the wheel radius times the mean
+  wheel rate plus the body's pitch rate, along the IMU's yaw; height, roll
+  and pitch come from the legs and the IMU. The yaw is the BNO085's game
+  rotation vector: no magnetometer, it drifts slowly and nothing corrects it
+  yet. Not handled yet either: wheel slip, a hop (wheels spinning in the air
+  count as travel), and the lower links' rotation when the height changes.
+- **Obstacles.** A cell is an obstacle where the floor height changes by more
+  than `local_map.step_m` (5 cm) to its neighbour: a wall's foot, a kerb, a
+  box. A 3 cm plank and a slope are not. The camera cannot see the floor just
+  behind an edge it looks down over, so known cells up to `gap_m` apart with
+  nothing seen between them are compared too: that is how a drop shows.
+- **Limits.** The view is 87 degrees wide and starts 0.35 m ahead of the
+  wheels; nothing beside or behind the robot is seen, and what was seen is
+  forgotten after `map.max_age_s`. Anything above 0.45 m over the floor is
+  ignored. The thresholds are from rendered depth
+  (`test/test_height_profile.py`), not tuned on the robot yet.
 
 ## The profile
 

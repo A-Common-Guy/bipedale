@@ -281,3 +281,55 @@ def test_a_cell_on_an_edge_reads_the_top_and_not_more():
             line, line_known = profile._lookup(
                 profile.wheel_points()[0] + np.arange(0.6, 1.3, 0.02)[:, None] * np.array([1.0, 0.0]), profile.time)
             assert line[line_known].max() < height + 0.008, (height, start, line[line_known].max())
+
+
+# The odometry and the local map ---------------------------------------------
+
+def test_the_odometry_follows_a_curve_and_gives_the_pose_of_any_body_point():
+    robot, profile = Robot(), HeightProfile()
+    drive(robot, profile, 4.0, speed=0.4, yaw_rate=0.5, pitch=lambda t: 0.08 * math.sin(5.0 * t))
+    origin, r, _ = robot.pose()
+    offset = np.array([0.027, 0.0, -0.070])                 # base_link in the IMU frame
+    position, (roll, pitch, yaw) = profile.pose(offset)
+    assert np.allclose(position, origin + r @ offset, atol=0.02)
+    assert abs(yaw - robot.yaw) < 0.03 and abs(pitch - robot.pitch) < 1e-6 and abs(roll) < 1e-6
+    assert abs(profile.speed - 0.4) < 0.01
+    # The body origin stands above the axles at the height the legs give it.
+    assert 0.30 < profile.pose()[0][2] < 0.40
+
+
+def test_a_flat_floor_is_free_and_a_plank_low_enough_to_climb_is_no_obstacle():
+    robot, profile = Robot([PLANK]), HeightProfile()
+    drive(robot, profile, 1.0, speed=0.3, noise=0.002, pitch=lambda t: 0.05 * math.sin(6.0 * t))
+    cells, _ = profile.local_map()
+    assert (cells == 0).sum() > 300 and (cells == 100).sum() == 0
+    assert profile.clear_ahead() == 2.0
+
+
+def test_a_box_ahead_is_an_obstacle_at_its_distance_and_not_beside_the_track():
+    box = (1.2, 1.5, -0.3, 0.3, 0.30)
+    robot, profile = Robot([box]), HeightProfile()
+    drive(robot, profile, 1.0, speed=0.2, noise=0.002)
+    cells, corner = profile.local_map()
+    cell = profile.s.cell_m
+    i, j = np.nonzero(cells == 100)
+    x, y = corner[0] + (i + 0.5) * cell, corner[1] + (j + 0.5) * cell
+    # The box's outline (it is lower than the camera, which sees its top) and nothing else.
+    assert len(x) >= 10 and np.all((x > 1.2 - 2 * cell) & (x < 1.5 + 2 * cell))
+    # (Beside it, the far edge of the floor it hides counts too: up to its shadow's width.)
+    assert np.all(np.abs(y) < 0.3 + 4 * cell)
+    assert abs(profile.clear_ahead() - (1.2 - robot.x)) < 2 * cell
+    # The same box clear of the track (and of the margin) does not stop the robot.
+    beside = (1.2, 1.5, 0.30, 0.9, 0.30)
+    robot, profile = Robot([beside]), HeightProfile()
+    drive(robot, profile, 1.0, speed=0.2, noise=0.002)
+    assert (profile.local_map()[0] == 100).sum() >= 5
+    assert profile.clear_ahead() == 2.0
+
+
+def test_the_edge_of_a_drop_is_an_obstacle():
+    # The robot on a platform that ends 1 m ahead: the floor beyond is 12 cm lower.
+    platform = (-1.0, 1.0, -2.0, 2.0, 0.12)
+    robot, profile = Robot([platform]), HeightProfile()
+    drive(robot, profile, 1.0, speed=0.1, noise=0.002)
+    assert 0.7 < profile.clear_ahead() < 1.0 - robot.x + 0.25
