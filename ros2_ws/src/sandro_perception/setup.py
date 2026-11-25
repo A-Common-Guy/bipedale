@@ -17,7 +17,7 @@ setup(
     zip_safe=True,
     maintainer="Giuseppe Festa",
     maintainer_email="giuseppe.festa@example.com",
-    description="Depth camera to terrain profile for Sandro",
+    description="Odometry and a local obstacle map for Sandro",
     license="Apache-2.0",
     tests_require=["pytest"],
     entry_points={

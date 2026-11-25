@@ -1,4 +1,4 @@
-"""The depth camera and the terrain profile, beside whatever stack is running.
+"""The depth camera with the odometry and the local map, beside whatever stack is running.
 
     ros2 launch sandro_perception camera.launch.py [driver:=false] [extra_params:=FILE]
 

@@ -256,14 +256,62 @@ class DemoRos:
 
     # Read side ----------------------------------------------------------
 
+    # The perception of the demo: the robot drives a 3 m circle (the heading the demo
+    # IMU turns at) past boxes, in a room.
+    # (x, y, half size): beside the path, the first one reaching into the corridor's margin.
+    BOXES = ((3.25, 2.2, 0.15), (-2.0, 4.4, 0.25), (0.9, 5.45, 0.12), (-3.3, 1.9, 0.2), (1.6, 0.9, 0.12))
+
+    def _pose(self) -> tuple[float, float, float]:
+        yaw = 0.05 * self.robot.t()
+        return 3.0 * math.sin(yaw), 3.0 * (1.0 - math.cos(yaw)), yaw
+
+    @classmethod
+    def _solid(cls, x: float, y: float) -> bool:
+        if not (-4.2 < x < 4.2 and -1.2 < y < 7.2):
+            return True
+        return any(abs(x - bx) < half and abs(y - by) < half for bx, by, half in cls.BOXES)
+
     @staticmethod
-    def _terrain(now: float) -> dict:
-        distances = (0.10, 0.20, 0.30, 0.45, 0.60, 0.80, 1.05, 1.35)
-        plank = 0.95 - 0.12 * (now % 6.0)
-        right = [0.03 if plank <= d <= plank + 0.2 else 0.12 if d > 1.2 else 0.0 for d in distances]
-        left = [0.12 if d > 1.2 else 0.0 for d in distances]
-        return {"age_s": 0.04, "heights": [right, left],
-                "known": [[d > 0.25 for d in distances], [d > 0.4 for d in distances]]}
+    def _seen(dx: float, dy: float, yaw: float) -> bool:
+        """A floor cell at (dx, dy) from the robot: in the camera's view now, or just driven past."""
+        ahead = dx * math.cos(yaw) + dy * math.sin(yaw)
+        left = -dx * math.sin(yaw) + dy * math.cos(yaw)
+        in_view = 0.35 < ahead < 2.4 and abs(left) < 0.95 * (ahead - 0.1)
+        return in_view or (-0.8 < ahead <= 0.35 and abs(left) < 0.45)
+
+    def local_map(self) -> dict | None:
+        if not self.robot.running:
+            return None
+        x, y, yaw = self._pose()
+        n, cell = 64, 0.04
+        i0 = math.floor((x + 0.5 * math.cos(yaw)) / cell) - n // 2
+        j0 = math.floor((y + 0.5 * math.sin(yaw)) / cell) - n // 2
+        rows = []
+        for j in range(j0, j0 + n):
+            row = []
+            for i in range(i0, i0 + n):
+                cx, cy = (i + 0.5) * cell, (j + 0.5) * cell
+                if not self._seen(cx - x, cy - y, yaw):
+                    row.append(" ")
+                else:
+                    # Only the face the camera sees: a solid cell beside a free one.
+                    edge = self._solid(cx, cy) and not all(
+                        self._solid(cx + ex, cy + ey) for ex, ey in ((cell, 0), (-cell, 0), (0, cell), (0, -cell)))
+                    row.append("#" if edge else " " if self._solid(cx, cy) else ".")
+            rows.append("".join(row))
+        return {"age_s": 0.1, "frame": "odom", "resolution": cell, "width": n, "height": n,
+                "origin": [i0 * cell, j0 * cell], "cells": "".join(rows)}
+
+    def _clear_ahead(self) -> float:
+        x, y, yaw = self._pose()
+        for k in range(1, 100):
+            ahead = 0.02 * k
+            for left in (-0.23, -0.115, 0.0, 0.115, 0.23):
+                px = x + ahead * math.cos(yaw) - left * math.sin(yaw)
+                py = y + ahead * math.sin(yaw) + left * math.cos(yaw)
+                if self._solid(px, py) and self._seen(px - x, py - y, yaw):
+                    return ahead
+        return 2.0
 
     def fast(self) -> dict:
         if not self.robot.running:
@@ -276,14 +324,17 @@ class DemoRos:
                  "/imu_broadcaster/imu": {"hz": 300.0, "age_s": 0.003, "count": 1},
                  "/health_broadcaster/dynamic_joint_states": {"hz": 10.0, "age_s": 0.05, "count": 1},
                  "/joy": {"hz": 20.0, "age_s": 0.04, "count": 1},
-                 "/cmd_vel": {"hz": 0.0, "age_s": None, "count": 0}}
+                 "/cmd_vel": {"hz": 0.0, "age_s": None, "count": 0},
+                 "/odom": {"hz": 25.0, "age_s": 0.02, "count": 1},
+                 "/clear_ahead": {"hz": 5.0, "age_s": 0.1, "count": 1},
+                 "/local_map": {"hz": 5.0, "age_s": 0.1, "count": 1}}
         joy, joy_age, command = self._teleop()
         return {"joints": joints, "joints_age_s": 0.003, "imu": self.robot.imu(),
                 "imu_age_s": 0.003, "imu_sensor_age_s": 0.002 + 0.004 * random.random(),
                 "joy": joy, "joy_age_s": joy_age, "rates": rates, "cmd_vel": command,
-                # The camera of the demo: a 3 cm plank coming closer to the right wheel,
-                # a 12 cm block ahead of both, the nearest points still unseen.
-                "terrain": self._terrain(time.time())}
+                "odom": dict(zip(("x", "y", "yaw"), self._pose()), z=0.25, age_s=0.02, speed=0.15,
+                             yaw_rate=0.05),
+                "clear_ahead": self._clear_ahead()}
 
     def _diagnostics(self, name: str) -> dict:
         kind = self.types[name].split("/")[-1]
@@ -324,10 +375,10 @@ class DemoRos:
         dynamic["imu"] = {"age": 0.004, "online": 1.0}
         active = [c["name"] for c in controllers if c["owns_commands"]]
         diagnostics = {name: self._diagnostics(name) for name in active}
-        # The camera of the demo: a 3 cm plank 0.45-0.6 m ahead of the right wheel.
         diagnostics["height_profile"] = {"level": 0, "message": "running", "age_s": 0.2, "values": {
-            "depth_hz": 14.5, "image_age_ms": 15.0, "process_ms": 8.2, "points_known": 11.0,
-            "points": 16.0, "floor_pitch_deg": -0.4, "floor_roll_deg": 0.3, "floor_offset_mm": 4.0}}
+            "depth_hz": 14.5, "image_age_ms": 15.0, "process_ms": 8.2, "cells_known": 1350.0,
+            "cells_obstacle": 21.0, "cells": 4096.0, "floor_pitch_deg": -0.4, "floor_roll_deg": 0.3,
+            "floor_offset_mm": 4.0}}
         components = {SYSTEM: ("system", "sandro_hardware/GIM6010System", 30),
                       IMU: ("sensor", "sandro_hardware/BNO085Sensor", 0)}
         hardware = [{"name": name, "type": components[name][0], "plugin": components[name][1],

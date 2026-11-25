@@ -1,0 +1,248 @@
+// The Overview's map: what sandro_perception knows, seen from above. The floor the
+// camera has seen and the obstacles on it (/local_map), where the robot is and the
+// path it drove (/odom), and how far it can drive straight on (/clear_ahead).
+//
+// Two views of the same drawing. "robot": the robot stays put, heading up, and the
+// floor moves under it: what is ahead, for driving. "path": the odometry's frame
+// stays put (its x up, y left) and the robot moves through it, zoomed to the whole
+// path: where it has been, and how the odometry drifts.
+
+const COLOURS = {
+  well: "#0f1113", grid: "#1c2025", gridStrong: "#272c33", text: "#8b939c", dim: "#5d656e",
+  free: [70, 177, 123, 70], obstacle: [224, 87, 79, 255],
+  ok: "#46b17b", warn: "#d9a23a", error: "#e0574f", info: "#6fa3d1", bright: "#eef1f3",
+};
+const BODY = { ahead: 0.09, behind: -0.09, half: 0.11 };      // the torso box, about base_link
+const WHEEL = { radius: 0.067, width: 0.034 };
+
+export class MapView {
+  // geometry: info.perception of the panel (half_track_m, corridor_margin_m, clear_max_m,
+  // camera_ahead_m, camera_fov_deg, blind_m).
+  constructor(canvas, geometry = {}) {
+    this.canvas = canvas;
+    this.g = { half_track_m: 0.152, corridor_margin_m: 0.08, clear_max_m: 2.0, camera_ahead_m: 0.114,
+      camera_fov_deg: 87, blind_m: 0.35, ...geometry };
+    this.mode = "robot";
+    this.map = null;          // /api/map's answer
+    this.odom = null;         // {x, y, yaw}
+    this.clear = null;        // m
+    this.trail = [];          // [[x, y], ...] in the odometry's frame
+    this.cells = document.createElement("canvas");
+    this.cellsOf = null;
+    new ResizeObserver(() => this.draw()).observe(canvas);
+  }
+
+  set(values) {
+    Object.assign(this, values);
+    this.draw();
+  }
+
+  // The map's cells as a small image, a pixel per cell, y up.
+  image() {
+    const map = this.map;
+    if (!map || map.cells.length !== map.width * map.height) return null;
+    if (this.cellsOf === map) return this.cells;
+    this.cells.width = map.width;
+    this.cells.height = map.height;
+    const ctx = this.cells.getContext("2d");
+    const pixels = ctx.createImageData(map.width, map.height);
+    for (let iy = 0; iy < map.height; iy++) {
+      for (let ix = 0; ix < map.width; ix++) {
+        const c = map.cells[iy * map.width + ix];
+        if (c === " ") continue;
+        pixels.data.set(c === "#" ? COLOURS.obstacle : COLOURS.free, 4 * ((map.height - 1 - iy) * map.width + ix));
+      }
+    }
+    ctx.putImageData(pixels, 0, 0);
+    this.cellsOf = map;
+    return this.cells;
+  }
+
+  // The view: which point of the odometry's frame is at the centre, which way is up,
+  // and how many pixels a metre is.
+  view(w, h) {
+    const pose = this.odom || { x: 0, y: 0, yaw: 0 };
+    if (this.mode === "robot") {
+      const ahead = 0.55;
+      return { x: pose.x + ahead * Math.cos(pose.yaw), y: pose.y + ahead * Math.sin(pose.yaw), yaw: pose.yaw,
+        scale: Math.min(w / 3.0, h / 3.0) };
+    }
+    let [x0, x1, y0, y1] = [pose.x - 1.5, pose.x + 1.5, pose.y - 1.5, pose.y + 1.5];
+    for (const [x, y] of this.trail) {
+      x0 = Math.min(x0, x - 0.5); x1 = Math.max(x1, x + 0.5);
+      y0 = Math.min(y0, y - 0.5); y1 = Math.max(y1, y + 0.5);
+    }
+    if (this.map) {
+      const [ox, oy] = this.map.origin, r = this.map.resolution;
+      x0 = Math.min(x0, ox - 0.2); x1 = Math.max(x1, ox + this.map.width * r + 0.2);
+      y0 = Math.min(y0, oy - 0.2); y1 = Math.max(y1, oy + this.map.height * r + 0.2);
+    }
+    // x is up the screen and y to the left: x spans the height, y the width.
+    return { x: 0.5 * (x0 + x1), y: 0.5 * (y0 + y1), yaw: 0, scale: Math.min(h / (x1 - x0), w / (y1 - y0)) };
+  }
+
+  draw() {
+    const canvas = this.canvas;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = COLOURS.well;
+    ctx.fillRect(0, 0, w, h);
+    const v = this.view(w, h);
+    const cos = Math.cos(v.yaw), sin = Math.sin(v.yaw);
+    // A point of the odometry's frame on the screen: ahead is up, left is left.
+    const at = (x, y) => {
+      const dx = x - v.x, dy = y - v.y;
+      return [w / 2 - v.scale * (-dx * sin + dy * cos), h / 2 - v.scale * (dx * cos + dy * sin)];
+    };
+    const line = (points, close = false) => {
+      ctx.beginPath();
+      points.forEach(([x, y], i) => { const p = at(x, y); i ? ctx.lineTo(...p) : ctx.moveTo(...p); });
+      if (close) ctx.closePath();
+    };
+
+    this.grid(ctx, v, w, h, line);
+    const image = this.image();
+    if (image) {
+      const map = this.map, s = v.scale * map.resolution;
+      const [e, f] = at(map.origin[0], map.origin[1] + map.height * map.resolution);
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.transform(s * sin, -s * cos, s * cos, s * sin, e, f);
+      ctx.drawImage(image, 0, 0);
+      ctx.restore();
+      // The window the map covers.
+      const [ox, oy] = map.origin, mw = map.width * map.resolution, mh = map.height * map.resolution;
+      line([[ox, oy], [ox + mw, oy], [ox + mw, oy + mh], [ox, oy + mh]], true);
+      ctx.strokeStyle = COLOURS.gridStrong;
+      ctx.setLineDash([3, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    if (this.trail.length > 1) {
+      line(this.trail);
+      ctx.strokeStyle = COLOURS.info;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+    if (this.odom) this.robot(ctx, v, line, at);
+    this.furniture(ctx, v, w, h);
+  }
+
+  // Lines of the odometry's frame every half metre, every metre a stronger one, and its origin.
+  grid(ctx, v, w, h, line) {
+    const reach = 0.5 * Math.hypot(w, h) / v.scale;
+    const step = v.scale * 0.5 < 14 ? (v.scale < 14 ? 5 : 1) : 0.5;
+    for (const axis of [0, 1]) {
+      const centre = axis ? v.y : v.x;
+      for (let k = Math.ceil((centre - reach) / step); k * step <= centre + reach; k++) {
+        const c = k * step;
+        line(axis ? [[v.x - reach, c], [v.x + reach, c]] : [[c, v.y - reach], [c, v.y + reach]]);
+        ctx.strokeStyle = Math.abs(c / (2 * step) - Math.round(c / (2 * step))) < 1e-6 ? COLOURS.gridStrong : COLOURS.grid;
+        ctx.stroke();
+      }
+    }
+    // Where the odometry started: its axes, x red and y green as in the 3D view.
+    for (const [dx, dy, colour] of [[0.25, 0, "#c0504a"], [0, 0.25, "#4c9a6a"]]) {
+      line([[0, 0], [dx, dy]]);
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+  }
+
+  robot(ctx, v, line, at) {
+    const { x, y, yaw } = this.odom, g = this.g;
+    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const body = (ahead, left) => [x + ahead * c - left * s, y + ahead * s + left * c];
+    // The camera's view: from the blind strip ahead of the wheels out to the map's edge.
+    const half = (g.camera_fov_deg * Math.PI) / 360, far = 2.3;
+    const edge = (range, sign) => body(g.camera_ahead_m + range * Math.cos(half), sign * range * Math.sin(half));
+    line([body(g.camera_ahead_m, 0), edge(far, 1), edge(far, -1)], true);
+    ctx.fillStyle = "rgba(111, 163, 209, 0.05)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(111, 163, 209, 0.28)";
+    ctx.stroke();
+    // The corridor /clear_ahead looks along: free as far as it reaches, then the obstacle.
+    if (this.clear !== null && this.clear !== undefined) {
+      const reach = g.half_track_m + g.corridor_margin_m;
+      const blocked = this.clear < g.clear_max_m - 1e-3;
+      const colour = !blocked ? COLOURS.ok : this.clear < 0.5 ? COLOURS.error : COLOURS.warn;
+      line([body(0, reach), body(this.clear, reach), body(this.clear, -reach), body(0, -reach)], true);
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = colour;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      for (const sign of [1, -1]) {
+        line([body(0, sign * reach), body(this.clear, sign * reach)]);
+        ctx.strokeStyle = colour;
+        ctx.setLineDash([5, 4]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      if (blocked) {
+        line([body(this.clear, reach), body(this.clear, -reach)]);
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+        const [tx, ty] = at(...body(this.clear, -reach));
+        ctx.fillStyle = colour;
+        ctx.font = "600 12px ui-monospace, Menlo, Consolas, monospace";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(`${this.clear.toFixed(2)} m`, tx + 8, ty);
+      }
+    }
+    // The robot: torso, the two wheels, and which way it faces.
+    const box = (a0, a1, l0, l1) => line([body(a0, l0), body(a1, l0), body(a1, l1), body(a0, l1)], true);
+    for (const sign of [1, -1]) {
+      box(-WHEEL.radius, WHEEL.radius, sign * g.half_track_m - WHEEL.width / 2, sign * g.half_track_m + WHEEL.width / 2);
+      ctx.fillStyle = "#3a4048";
+      ctx.fill();
+      ctx.strokeStyle = COLOURS.text;
+      ctx.stroke();
+    }
+    box(BODY.behind, BODY.ahead, -BODY.half, BODY.half);
+    ctx.fillStyle = "#2f6fb8";
+    ctx.fill();
+    ctx.strokeStyle = COLOURS.bright;
+    ctx.stroke();
+    line([body(0.06, 0), body(-0.02, 0.05), body(-0.02, -0.05)], true);
+    ctx.fillStyle = COLOURS.bright;
+    ctx.fill();
+  }
+
+  // What does not move with the floor: the scale and the view's name.
+  furniture(ctx, v, w, h) {
+    const metres = v.scale >= 60 ? 0.5 : v.scale >= 25 ? 1 : 5;
+    const x0 = 12, y0 = h - 14;
+    ctx.strokeStyle = COLOURS.text;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0 - 4); ctx.lineTo(x0, y0); ctx.lineTo(x0 + metres * v.scale, y0); ctx.lineTo(x0 + metres * v.scale, y0 - 4);
+    ctx.stroke();
+    ctx.fillStyle = COLOURS.text;
+    ctx.font = "11px ui-monospace, Menlo, Consolas, monospace";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(`${metres} m`, x0 + 4, y0 - 3);
+    ctx.textAlign = "right";
+    ctx.textBaseline = "top";
+    ctx.fillText(this.mode === "robot" ? "ahead ↑" : "odom x ↑  y ←", w - 10, 8);
+    if (!this.odom) {
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = COLOURS.dim;
+      ctx.font = "13px system-ui, sans-serif";
+      ctx.fillText("no odometry", w / 2, h / 2);
+    }
+  }
+}

@@ -9,10 +9,9 @@ One node, `height_profile`, publishes:
 
 | topic | what |
 | --- | --- |
-| `/odom`, tf `odom` -> `base_link` | wheel odometry with the IMU's attitude, 50 Hz. Needs no camera (`odom:=true`) |
+| `/odom`, tf `odom` -> `base_link` | wheel odometry with the IMU's attitude, 25 Hz. Needs no camera (`odom:=true`) |
 | `/local_map` | `nav_msgs/OccupancyGrid` in `odom`, 5 Hz: the 2.56 m window of 4 cm cells around the robot, free / obstacle / unknown |
 | `/clear_ahead` | `std_msgs/Float32`, 5 Hz: m the robot can drive straight on before its track meets an obstacle (2.0: nothing in the way) |
-| `/terrain_profile` | the floor height ahead of each wheel, below. Read by the camera policies (`rl_agile_step` and its successors) only |
 
 Nothing here commands the robot, and the control loop keeps its priority:
 depth runs at 424 x 240 and 15 Hz, an image costs about 8 ms on the Pi 4, and
@@ -37,22 +36,17 @@ the 300 Hz topics are sampled at 50 Hz without waking an executor.
   ignored. The thresholds are from rendered depth
   (`test/test_height_profile.py`), not tuned on the robot yet.
 
-## The profile
+## The floor map
 
-`/terrain_profile` (`std_msgs/Float32MultiArray`, 25 Hz), 32 values:
+The terrain profile for the policies (`/terrain_profile`, the floor height at
+eight points ahead of each wheel) is **no longer published** (2026-11-25):
+the camera did not help the policies on the robot, and computing it cost the
+Pi more than everything above. `rl_agile_step` and `rl_agile_step_v2`, which
+were trained on it, now drive blind. `HeightProfile.profile()` is still in
+`height_profile.py`: `sandro_rl`'s evaluator and `recordings/replay_profile.py`
+call it.
 
-| values | meaning |
-| --- | --- |
-| 0-7 | right track: floor height (m) at 0.10, 0.20, 0.30, 0.45, 0.60, 0.80, 1.05, 1.35 m ahead of the right axle, relative to the floor the right wheel stands on |
-| 8-15 | the same for the left track |
-| 16-31 | 1 where the value above is known, 0 where it is not (and the value is 0) |
-
-A 3 cm plank 0.45 m ahead of the right wheel reads +0.03 at value 3; once the
-wheel is on it, the floor beyond reads -0.03. Heights are clipped to
--0.15..+0.25 m, so a wall ahead reads +0.25. The layout is a contract with
-the policies trained on it (`config/perception.yaml`).
-
-`height_profile.py` (numpy only, no ROS) is the definition:
+The map everything here is made from, in `height_profile.py` (numpy only, no ROS) is the definition:
 
 - The camera sees the floor only from 0.3-0.45 m ahead of the wheels (0.25-0.35 m
   up, 20 degrees down, 58 degrees of vertical view; 0.55-0.75 m with the level
@@ -88,9 +82,9 @@ loop on images rendered in MuJoCo (`--sim depth=1`, `sandro_rl/depth_camera.py`)
 `~/depth_preview` publishes every fifth image at a quarter of the resolution
 (106 x 60, about 40 kB/s; `preview.hz`, `preview.stride`), and
 `policy_record.py` records it. `recordings/replay_profile.py <run>` runs
-`height_profile.py` on it again, beside the profile the robot published:
-why a profile read what it read, and what a change to the map would have made
-of the same images.
+`height_profile.py` on it again (and, in recordings made before 2026-11-25,
+beside the profile the robot published): what a change to the map would
+have made of the same images.
 
 ## Running it
 
@@ -101,8 +95,8 @@ ros2 launch sandro_perception camera.launch.py \
 # or with the stack
 ros2 launch sandro_bringup sandro.launch.py hardware:=real camera:=true ...
 
-ros2 topic echo /height_profile/diagnostics      # depth_hz, process_ms, points_known, floor fit
-ros2 topic echo /terrain_profile
+ros2 topic echo /height_profile/diagnostics      # depth_hz, process_ms, odometry, cells, floor fit
+ros2 topic echo /clear_ahead
 ```
 
 ## Checking the mount
@@ -121,18 +115,13 @@ this once after every change to the bracket.
 
 ## Not yet
 
-- No deployed policy reads the profile. `sandro_rl` trains on a simulated one
-  (`configs/agile_perceptive.yaml`, sandro_rl/docs/DESIGN.md 14) and
-  `RlPolicyController` takes it for policies exported with it, but the first
-  policies gain nothing from the camera.
 - The camera is in the simulation model (`d435_depth`, a MuJoCo camera with
   the depth stream's field of view, which nothing renders yet) and in the URDF
   (`camera_link`, `camera_depth_optical_frame`, the frames realsense2_camera
   stamps), but this node takes its mount from `mount.*`, not from TF.
   `sandro_description`'s tests keep the three the same.
 - Obstacles are only "high floor": nothing tells a person from a wall, and a
-  wall reads high only in the cell of its visible face, unknown behind
-  (not +0.25 as said above for everything beyond it).
+  wall reads high only in the cell of its visible face, unknown behind.
 - From the 2026-11-18 review, unchecked on the robot: the cost while
   balancing (pin the camera and this node off the control loop's core), the
   depth stamps' accuracy, the odometry's scale, coverage at 1.35 m.

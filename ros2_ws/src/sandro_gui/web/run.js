@@ -176,7 +176,7 @@ function renderForm() {
     h("div", { class: "field checks-row" },
       check("teleop", "Gamepad teleop", "joy_node, joy_teleop and joy_estop", imu),
       sim ? null : check("overrides", "Robot overrides", info.overrides || ""),
-      sim || imu ? null : check("camera", "Depth camera", "the D435 and the terrain profile ahead of the wheels (camera:=true): rl_agile_step drives blind without it")),
+      sim || imu ? null : check("camera", "Depth camera", "the D435 with the odometry and the map of obstacles around the robot (camera:=true): the Overview's Perception panel")),
     h("details", { class: "advanced", open: imu }, h("summary", {}, "Advanced"),
       sim ? null : h("div", { class: "field" }, h("span", { class: "field-label" }, "Launch"),
         segmented([["stack", "Robot stack", "The whole stack, drives not armed"],

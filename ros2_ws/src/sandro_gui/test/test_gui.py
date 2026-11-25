@@ -869,3 +869,22 @@ def test_the_demo_panel_lists_and_plays_the_routines(tmp_path):
     panel.touch.tick()
     assert panel.fast()["touch"]["routine"]["name"] == "spin"
     assert sources["ros"]._teleop()[0]["buttons"]["l1"]
+
+
+def test_the_demo_has_an_odometry_and_a_map_of_what_its_camera_sees():
+    """The Overview's Perception panel: /odom and /clear_ahead in the fast state, the map on request."""
+    from sandro_gui import demo
+    robot = demo.Robot()
+    ros = demo.DemoRos.__new__(demo.DemoRos)
+    ros.robot = robot
+    assert ros.local_map() is None                       # no stack, no map
+    robot.running = True
+    local = ros.local_map()
+    assert len(local["cells"]) == local["width"] * local["height"] == 4096
+    assert set(local["cells"]) <= set(" .#") and local["cells"].count(".") > 500
+    x, y, yaw = ros._pose()
+    # The robot stands on floor the map window holds.
+    i = int((x - local["origin"][0]) / local["resolution"])
+    j = int((y - local["origin"][1]) / local["resolution"])
+    assert local["cells"][j * local["width"] + i] == "."
+    assert 0.0 < ros._clear_ahead() <= 2.0

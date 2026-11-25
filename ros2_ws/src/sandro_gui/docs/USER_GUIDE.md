@@ -191,21 +191,35 @@ Every launch's output is kept on the Pi in `~/sandro/gui_runs/run-*.log`
 (Run → Log → Past runs), the last 30 runs and at most 200 MB, so a run can be
 read after the fact. Its first lines name the commit it ran.
 
-## Camera
+## Perception
 
-The D435 and the terrain profile start with the stack only when **Depth
-camera** is ticked on the Run page (`camera:=true`). Without it
-`rl_agile_step` drives blind: it neither hops onto steps nor stops at blocks.
+Odometry, the map of what the camera sees and the free distance ahead start
+with the stack only when **Depth camera** is ticked on the Run page
+(`camera:=true`). Nothing in the control path reads them yet, and the terrain
+profile for the policies is no longer made: `rl_agile_step` drives blind.
 
-The Overview's 3D view draws what the policy gets: a ribbon ahead of each
-wheel through the floor heights of the terrain profile, relative to the floor
-under that wheel, interpolated between its eight distances. Green is flat,
-amber to red a step, blue a drop; a grey ring is a point the camera has not
-seen (the policy takes it as flat). **Terrain** above the view hides it. The
-**Camera** panel below has the same heights in cm and the camera's readings.
-To check it, put a book 0.8 m ahead of one wheel: it appears there in the
-ribbon, and stays as you roll up to it. On a flat floor the readings' floor
-pitch, roll and offset are the mount's error and should be near zero.
+The Overview's **Perception** panel shows all of it from above:
+
+- **The map.** Green is floor the camera has seen, red an obstacle (a height
+  change of more than 5 cm between neighbouring 4 cm cells), black not seen.
+  It is a 2.5 m window that travels with the robot and forgets after 8 s.
+- **The robot**, with the camera's view as a faint wedge, and ahead of it the
+  corridor its track sweeps: green while nothing is in it, amber with a bar
+  and the distance where the first obstacle is, red under 0.5 m. The tile to
+  the right has the same number, **Free straight ahead**.
+- **The path driven**, a blue line from the odometry. **Robot** keeps the
+  robot still with its heading up; **Path** keeps the odometry's frame still
+  and shows the whole path, which is where a drifting heading or a slipping
+  wheel shows. **Clear path** forgets the line.
+- The readings: position and heading in the odometry's frame, speed, and the
+  camera's rate and timing. On a flat floor, floor pitch, roll and offset are
+  the mount's error and should be near zero.
+
+The 3D view at the top lays the same map on the floor under the robot, with a
+block on every obstacle cell; **Map** above it hides it.
+
+To check it, put a box 1 m ahead: it appears in red at that distance, the
+corridor ends at it, and it stays in place as you drive up to it or turn.
 
 ## Updating the robot
 

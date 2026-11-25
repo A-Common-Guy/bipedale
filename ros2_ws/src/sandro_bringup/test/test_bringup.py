@@ -266,7 +266,7 @@ def test_real_robot_overrides_only_touch_known_parameters():
         # One physical IMU mounting for every controller.
         assert (overrides[name]["ros__parameters"]["observation"]["imu_offset_rad"]
                 == tasks["roll"]["imu_offset_rad"])
-    # The terrain profile (sandro_perception) levels its floor with the same mounting.
+    # sandro_perception levels its floor with the same mounting.
     perception = yaml.safe_load((ROOT.parent / "sandro_perception" / "config" / "perception.yaml").read_text())
     check(overrides["height_profile"]["ros__parameters"], perception["height_profile"]["ros__parameters"],
           "height_profile.")

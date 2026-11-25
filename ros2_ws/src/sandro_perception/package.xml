@@ -2,7 +2,7 @@
 <package format="3">
   <name>sandro_perception</name>
   <version>0.1.0</version>
-  <description>Sandro's eyes: the depth camera's images into the terrain profile ahead of each wheel.</description>
+  <description>Where Sandro is and what is around it: odometry and a local obstacle map from the wheels, the IMU and the depth camera.</description>
   <maintainer email="giuseppe.festa@example.com">Giuseppe Festa</maintainer>
   <license>Apache-2.0</license>
 

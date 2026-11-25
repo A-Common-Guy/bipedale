@@ -444,6 +444,7 @@ class Panel:
             "guide": self.guide,
             "expect": self.expect,
             "topics": self.cfg.get("topics", []),
+            "perception": self.cfg.get("perception", {}),
             "ros": self.ros is not None,
             "estop": {"ros": self.ros is not None, "can": self.estop_bus is not None},
             "bluetooth": getattr(self.bt, "available", False),
@@ -493,6 +494,11 @@ class Panel:
                                                  "velocity": node["velocity"]}
         return {"t": time.time(), "ros": ros, "pad": pad_state, "can_joints": can_joints,
                 "touch": self.touch.status() if self.touch else None}
+
+    def local_map(self) -> dict | None:
+        """The perception node's local map for the Overview's map view, or None."""
+        reader = getattr(self.ros, "local_map", None)
+        return reader() if reader else None
 
     def _ros_slow(self) -> dict | None:
         if self.ros is None:

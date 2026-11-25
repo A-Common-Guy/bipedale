@@ -26,6 +26,7 @@ from controller_manager_msgs.srv import (
     SetHardwareComponentState, SwitchController)
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import OccupancyGrid, Odometry
 from lifecycle_msgs.msg import State
 from rcl_interfaces.msg import Log, Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import DescribeParameters, GetParameters, ListParameters, SetParameters
@@ -37,7 +38,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 from sensor_msgs.msg import Imu, JointState, Joy
-from std_msgs.msg import Float32MultiArray, String
+from std_msgs.msg import Float32, String
 from std_srvs.srv import Trigger
 
 from . import gamepad
@@ -53,6 +54,8 @@ ROSOUT_QOS = QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE,
 ROS_LEVELS = {10: 10, 20: 20, 30: 30, 40: 40, 50: 50}
 HIDDEN_NODES = ("_ros2cli", "sandro_gui", "launch_ros", "transform_listener_impl")
 HEALTH_TYPE = "control_msgs/msg/DynamicJointState"
+# An OccupancyGrid's cells (-1 unknown, 0 free, 100 occupied) as the characters the page reads.
+MAP_CELLS = bytes(0x20 if v == 255 else 0x23 if 50 <= v <= 100 else 0x2E for v in range(256))
 
 
 def parameter_to_python(value: ParameterValue):
@@ -253,7 +256,7 @@ class RosBridge:
             qos = LATCHED_QOS if topic.get("latched") else SENSOR_QOS
             sub(kind, name, lambda raw, stream=stream: self._on_raw(stream, raw), qos,
                 callback_group=self.group, raw=True)
-        # The terrain profile node's diagnostics (sandro_perception), when the camera runs.
+        # The perception node's diagnostics (sandro_perception), when the camera or the odometry runs.
         sub(DiagnosticArray, "/height_profile/diagnostics",
             lambda raw: self._on_diag("height_profile", raw), SENSOR_QOS,
             callback_group=self.group, raw=True)
@@ -315,18 +318,37 @@ class RosBridge:
         except Exception:  # noqa: BLE001 - a malformed message is no data
             return None, age
 
-    def terrain(self) -> dict | None:
-        """/terrain_profile as the policies get it: per track (right, left) the floor
-        heights ahead of the wheel (m) and which of them the camera knows."""
-        message, age = self._latest("/terrain_profile", Float32MultiArray, 1.0)
-        if message is None or len(message.data) < 2 or len(message.data) % 4:
+    def odometry(self) -> dict | None:
+        """/odom (sandro_perception): base_link in the odom frame, its speed and yaw rate."""
+        message, age = self._latest("/odom", Odometry, 1.0)
+        if message is None:
             return None
-        values = [float(v) for v in message.data]
-        half, track = len(values) // 2, len(values) // 4
-        return {"age_s": age,
-                "heights": [values[:track], values[track:half]],
-                "known": [[v > 0.5 for v in values[half:half + track]],
-                          [v > 0.5 for v in values[half + track:]]]}
+        p, q, twist = message.pose.pose.position, message.pose.pose.orientation, message.twist.twist
+        return {"age_s": age, "x": p.x, "y": p.y, "z": p.z,
+                "yaw": math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z)),
+                "speed": twist.linear.x, "yaw_rate": twist.angular.z}
+
+    def clear_ahead(self) -> float | None:
+        """/clear_ahead: m of straight driving before the track meets an obstacle."""
+        message, _ = self._latest("/clear_ahead", Float32, 1.0)
+        return None if message is None or not math.isfinite(message.data) else float(message.data)
+
+    def local_map(self) -> dict | None:
+        """/local_map for the page's map view: the cells as text, a row per y from the
+        origin up, a character per x: ' ' not seen, '.' free, '#' obstacle. The browser
+        asks for it a few times a second while the map is on screen (GET /api/map)."""
+        message, age = self._latest("/local_map", OccupancyGrid, 3.0)
+        if message is None:
+            return None
+        info = message.info
+        cells = bytes(message.data.tobytes() if hasattr(message.data, "tobytes")
+                      else bytes(v & 0xFF for v in message.data))
+        if len(cells) != info.width * info.height:
+            return None
+        return {"age_s": age, "frame": message.header.frame_id, "resolution": info.resolution,
+                "width": info.width, "height": info.height,
+                "origin": [info.origin.position.x, info.origin.position.y],
+                "cells": cells.translate(MAP_CELLS).decode("ascii")}
 
     def _health_stream(self) -> str | None:
         """The health topic that has the freshest message (the new broadcaster, or the old one)."""
@@ -470,7 +492,7 @@ class RosBridge:
                 "imu": imu, "imu_age_s": imu_age if imu else None,
                 "imu_sensor_age_s": dynamic.get("imu", {}).get("age") if imu else None,
                 "joy": joy, "joy_age_s": joy_age if joy else None, "rates": rates,
-                "terrain": self.terrain(),
+                "odom": self.odometry(), "clear_ahead": self.clear_ahead(),
                 "cmd_vel": command}
 
     def slow(self) -> dict:

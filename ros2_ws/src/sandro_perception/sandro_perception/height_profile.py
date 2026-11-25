@@ -404,16 +404,20 @@ class HeightProfile:
                  & (t - self.seen[slot] <= s.max_age_s))
         height = self.height[slot]
         obstacle = np.zeros((n, n), dtype=bool)
+        # Each known cell against the known cell before it along x, then along y, when no
+        # more than gap_m lies between them (a handful of array operations per axis: this
+        # runs on the robot's computer).
+        index = np.arange(n)[:, None]
+        reach = int(round(s.gap_m / s.cell_m))
         for axis in (0, 1):
             h, k, hit = (np.moveaxis(v, axis, 0) for v in (height, known, obstacle))
-            between = np.ones((n - 1, n), dtype=bool)       # nothing known between the pair
-            for gap in range(1, int(round(s.gap_m / s.cell_m)) + 1):
-                m = n - gap
-                between = between[:m] & (~k[gap - 1:n - 1] if gap > 1 else True)
-                edge = (k[:m] & k[gap:] & between
-                        & (np.abs(h[:m] - h[gap:]) > s.step_m + s.slope * (gap - 1) * s.cell_m))
-                hit[:m] |= edge
-                hit[gap:] |= edge
+            before = np.maximum.accumulate(np.where(k, index, -1), axis=0)[:-1]     # for rows 1..n-1
+            gap = index[1:] - before
+            column = np.broadcast_to(np.arange(n), before.shape)
+            edge = (k[1:] & (before >= 0) & (gap <= reach)
+                    & (np.abs(h[1:] - h[np.maximum(before, 0), column]) > s.step_m + s.slope * s.cell_m * (gap - 1)))
+            hit[1:] |= edge
+            hit[before[edge], column[edge]] = True
         cells = np.where(obstacle, 100, np.where(known, 0, -1)).astype(np.int8)
         return cells, (float(i[0] * s.cell_m), float(j[0] * s.cell_m))
 

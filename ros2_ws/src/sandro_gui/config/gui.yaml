@@ -79,8 +79,23 @@ topics:
      expect_hz: 10}
   - {name: /joy, type: sensor_msgs/msg/Joy, expect_hz: 20}
   - {name: /cmd_vel, type: geometry_msgs/msg/TwistStamped, expect_hz: 50, while: deadman}
-  # The terrain ahead of the wheels from the depth camera (sandro_perception).
-  - {name: /terrain_profile, type: std_msgs/msg/Float32MultiArray, expect_hz: 25, while: camera}
+  # Where the robot is and what is around it (sandro_perception): the odometry
+  # runs with odom:=true or the camera, the map and the clear distance with
+  # the camera. The map is published only while someone reads it: this panel,
+  # when the Overview's map is on screen.
+  - {name: /odom, type: nav_msgs/msg/Odometry, expect_hz: 25, while: camera}
+  - {name: /clear_ahead, type: std_msgs/msg/Float32, expect_hz: 5, while: camera}
+  - {name: /local_map, type: nav_msgs/msg/OccupancyGrid, expect_hz: 5, while: camera}
+# What the Overview's map view draws beside the topics above: the robot's
+# track, the corridor /clear_ahead looks along (sandro_perception's
+# local_map.corridor_margin_m and clear_max_m) and the camera's view.
+perception:
+  half_track_m: 0.152
+  corridor_margin_m: 0.08
+  clear_max_m: 2.0
+  camera_ahead_m: 0.114
+  camera_fov_deg: 87
+  blind_m: 0.35
 # Also read, not listed in Streams: the 300 Hz health topic of stacks from
 # before health_broadcaster. The fresher of the two is used.
 legacy_topics:

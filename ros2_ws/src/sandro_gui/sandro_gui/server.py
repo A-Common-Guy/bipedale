@@ -209,6 +209,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 fast, slow = self.ticker.fresh()
                 return self._json({"fast": json.loads(fast), "slow": json.loads(slow)})
+            if path == "/api/map":
+                return self._json({"map": self.panel.local_map()})
             if path == "/api/logs":
                 return self._json(self.panel.log.since(int(query.get("after", 0)),
                                                         int(query.get("limit", 2000))))

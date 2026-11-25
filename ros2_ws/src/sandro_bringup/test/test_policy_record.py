@@ -77,5 +77,5 @@ def test_the_analysis_gives_one_row_per_stretch_with_its_policy(tmp_path, monkey
 
 
 def test_what_is_recorded():
-    assert {"/joint_states", "/imu_broadcaster/imu", "/cmd_vel", "/terrain_profile",
+    assert {"/joint_states", "/imu_broadcaster/imu", "/cmd_vel", "/odom", "/clear_ahead",
             "/controller_manager/activity"} <= set(record.TOPICS)

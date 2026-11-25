@@ -1,6 +1,7 @@
 // Overview: the robot in 3D, the pre-flight checks, every drive, and what went wrong.
 
-import { $, h, replace, dot, badge, num, deg, hz, age, clock, euler, JOINTS, SHORT } from "./util.js";
+import { $, h, replace, dot, badge, num, signed, deg, hz, age, clock, euler, JOINTS, SHORT } from "./util.js";
+import { MapView } from "./mapview.js";
 import { RobotView } from "./robot3d.js";
 
 let ctx, view;
@@ -19,11 +20,11 @@ function jointSource(fast) {
 }
 
 function onFast(fast) {
+  perceptionFast(fast);
   if (!view) return;
   const { kind, joints } = jointSource(fast);
   const imu = fast.ros?.imu && fast.ros.imu_age_s !== null && fast.ros.imu_age_s < 0.5 ? fast.ros.imu : null;
   view.update(joints, imu ? imu.q : null);
-  view.setTerrain(fast.ros?.terrain || null, PROFILE_M);
   if (kind !== source) {
     source = kind;
     $("#viewer-note").textContent = kind ? `joints from ${kind}` : "no joint data: drawn in the stand pose";
@@ -57,53 +58,109 @@ function onSlow(slow) {
         h("div", { class: "check-line" }, h("span", { class: "check-label" }, check.label), h("span", { class: "check-value" }, check.value)),
         check.detail ? h("div", { class: "check-detail" }, check.detail) : null))));
   drives(slow);
-  camera(slow);
+  perception(slow);
   streams(slow);
   problems(slow.problems || []);
 }
 
-// The terrain profile as the policies get it (sandro_perception): per wheel, the
-// floor height at each distance ahead, or unknown. The 3D view draws it; this
-// panel has the numbers and the camera's state.
-const PROFILE_M = [0.10, 0.20, 0.30, 0.45, 0.60, 0.80, 1.05, 1.35];
+// Perception (sandro_perception): the map view draws /local_map, /odom and
+// /clear_ahead from above; beside it the numbers, and the camera's state.
+const trail = { points: [], travelled: 0 };
 
-function camera(slow) {
-  const terrain = ctx.state.fast?.ros?.terrain;
+function perceptionFast(fast) {
+  const odom = fast.ros?.odom || null;
+  const clear = fast.ros?.clear_ahead ?? null;
+  if (odom) {
+    const last = trail.points[trail.points.length - 1];
+    const step = last ? Math.hypot(odom.x - last[0], odom.y - last[1]) : Infinity;
+    if (last && step > 1.0) {
+      // The odometry started again (the stack was restarted): a new path.
+      trail.points = [];
+      trail.travelled = 0;
+    }
+    if (!last || step > 1.0) trail.points.push([odom.x, odom.y]);
+    else if (step > 0.02) {
+      trail.points.push([odom.x, odom.y]);
+      trail.travelled += step;
+      if (trail.points.length > 4000) trail.points.splice(0, 1000);
+    }
+  }
+  if (odom !== null || mapView?.odom) mapView?.set({ odom, clear, trail: trail.points });
+  view?.setMap(odom ? mapView?.map : null, odom, clear, ctx.state.info.perception || {});
+  const max = ctx.state.info.perception?.clear_max_m ?? 2.0;
+  const tile = $("#clear-tile");
+  const level = clear === null ? "" : clear >= max - 1e-3 ? "ok" : clear < 0.5 ? "error" : "warn";
+  tile.className = `clear-tile ${level}`;
+  replace(tile,
+    h("div", { class: "clear-label" }, "Free straight ahead"),
+    h("div", { class: "clear-value" }, clear === null ? "—" : clear >= max - 1e-3 ? `> ${num(max, 1)} m` : `${num(clear, 2)} m`),
+    h("div", { class: "clear-label" }, clear === null ? "needs the camera" : level === "ok" ? "nothing seen in the robot's track"
+      : "to the nearest obstacle in the robot's track"),
+    h("div", { class: "clear-bar" }, h("i", { style: `width: ${clear === null ? 0 : Math.min(100, (100 * clear) / max)}%` })));
+  const reading = (label, value, unit, title) => h("div", { class: "reading", title },
+    h("span", { class: "reading-label" }, label), h("span", { class: "reading-value" }, value), h("span", { class: "reading-unit" }, unit));
+  const box = $("#odom-values");
+  box.classList.toggle("stale", !odom);
+  replace(box,
+    reading("x", odom ? signed(odom.x, 2) : "—", "m", "base_link in the odom frame: forward of where the odometry started"),
+    reading("y", odom ? signed(odom.y, 2) : "—", "m", "left of where the odometry started"),
+    reading("heading", odom ? signed((odom.yaw * 180) / Math.PI, 0) : "—", "°", "The IMU's yaw: it drifts slowly, nothing corrects it"),
+    reading("speed", odom ? signed(odom.speed, 2) : "—", "m/s", "From the wheels and the body's pitch rate"),
+    reading("turning", odom ? signed((odom.yaw_rate * 180) / Math.PI, 0) : "—", "°/s", "The gyro's yaw rate"),
+    reading("driven", num(trail.travelled, 1), "m", "Path length since the page opened or the path was cleared"));
+}
+
+function perception(slow) {
+  const fast = ctx.state.fast?.ros || {};
   const diag = slow.ros?.diagnostics?.height_profile;
   const values = diag?.values || {};
   const running = ["running", "external"].includes(slow.launch?.state);
-  const state = $("#camera-state");
-  const note = $("#camera-note");
-  if (!diag && !terrain) {
+  const state = $("#perception-state");
+  const note = $("#perception-note");
+  const started = !!diag || !!fast.odom;
+  perceptionOn = started;
+  $("#perception").hidden = !started;
+  $("#map-tools").hidden = !started;
+  if (!started) {
     replace(state, badge("not started", "off"));
     note.textContent = running
-      ? "This stack runs without the camera: policies that read the terrain (rl_agile_step) drive blind. Stop the stack and start it with Depth camera ticked on the Run page."
-      : "Tick Depth camera on the Run page before starting the stack.";
-    replace($("#camera-profile"));
-    replace($("#camera-values"));
+      ? "This stack runs without odometry and camera. Stop it and start it with Depth camera ticked on the Run page (odom:=true gives the odometry alone)."
+      : "Tick Depth camera on the Run page before starting the stack: odometry, the map of what the camera sees, and how far the robot can drive straight on.";
     return;
   }
   const depth = values.depth_hz > 5;
-  replace(state, !depth ? badge("no depth images", "error") : terrain ? badge("running", "ok") : badge("no profile", "warn"));
-  note.textContent = !depth ? "The profile node runs but the D435 sends no depth images: check its USB cable and the launch log."
-    : !terrain ? "Depth images arrive but no profile is published: it needs the joint states and the IMU."
-      : "Drawn in the 3D view above: a ribbon ahead of each wheel through the floor heights the policy reads, relative to the floor under that wheel. Green is flat, amber to red a step, blue a drop; a grey ring is a point the camera has not seen, which the policy takes as flat. The heights in cm are below.";
-  const row = (label, k) => terrain ? h("tr", {}, h("th", {}, label),
-    terrain.heights[k].map((height, i) => h("td", { class: terrain.known[k][i] ? (Math.abs(height) < 0.015 ? "" : "warn-text") : "muted" },
-      terrain.known[k][i] ? num(100 * height, 1) : "?"))) : null;
-  replace($("#camera-profile"), terrain ? h("table", { class: "table camera-table mono small" },
-    h("tr", {}, h("th", {}, "m ahead"), PROFILE_M.slice(0, terrain.heights[0].length).map((m) => h("th", {}, m.toFixed(2)))),
-    row("left cm", 1), row("right cm", 0)) : null);
+  replace(state, depth ? badge("running", "ok") : badge("odometry only", "warn"));
+  note.textContent = depth ? ""
+    : "No depth images: the odometry runs, the map stays empty. Without camera:=true that is as asked; with it, check the D435's USB cable and the launch log.";
+  note.hidden = depth;
   const cell = (label, value, title) => h("span", { title }, h("span", { class: "muted" }, `${label} `), value);
   const has = (key) => values[key] !== undefined;
   replace($("#camera-values"),
     cell("depth", has("depth_hz") ? `${num(values.depth_hz, 1)} Hz` : "—", "Depth images per second (15 expected)"),
     cell("image age", has("image_age_ms") ? `${num(values.image_age_ms, 0)} ms` : "—", "How old an image is when it is used"),
     cell("per image", has("process_ms") ? `${num(values.process_ms, 1)} ms` : "—", "Processing time of one image"),
-    cell("known", has("points_known") ? `${num(values.points_known, 0)} of ${num(values.points, 0)}` : "—", "Profile points the camera or its memory knows"),
+    cell("floor seen", has("cells_known") ? `${num((100 * values.cells_known) / values.cells, 0)} %` : "—", "Share of the map's 2.5 m window the camera or its memory knows"),
+    cell("obstacle cells", has("cells_obstacle") ? num(values.cells_obstacle, 0) : "—", "4 cm cells of the map marked as an obstacle"),
     cell("floor pitch", has("floor_pitch_deg") ? `${num(values.floor_pitch_deg, 1)}°` : "—", "The floor plane the camera sees against the one the robot stands on: on a flat floor, the mount's pitch error"),
-    cell("roll", has("floor_roll_deg") ? `${num(values.floor_roll_deg, 1)}°` : "—", "On a flat floor, the mount's roll error"),
-    cell("offset", has("floor_offset_mm") ? `${num(values.floor_offset_mm, 0)} mm` : "—", "On a flat floor, the mount's height error"));
+    cell("floor roll", has("floor_roll_deg") ? `${num(values.floor_roll_deg, 1)}°` : "—", "On a flat floor, the mount's roll error"),
+    cell("floor offset", has("floor_offset_mm") ? `${num(values.floor_offset_mm, 0)} mm` : "—", "On a flat floor, the mount's height error"));
+}
+
+// The map itself is asked for while it can be seen: the perception node publishes
+// /local_map only while someone reads it, and the page needs it a few times a second.
+let mapView = null, perceptionOn = false, visible = false, mapBusy = false;
+
+async function pollMap() {
+  if (!visible || !perceptionOn || document.hidden || mapBusy || !mapView) return;
+  mapBusy = true;
+  try {
+    const answer = await ctx.api("map");
+    mapView.set({ map: answer.map || null });
+  } catch {
+    // The next pass asks again.
+  } finally {
+    mapBusy = false;
+  }
 }
 
 function streams(slow) {
@@ -122,7 +179,7 @@ function streams(slow) {
     if (fresh) level = !topic.expect_hz || r.hz >= 0.8 * topic.expect_hz ? "ok" : "warn";
     else if (running && slow.ros?.manager && !(gated && !deadman) && !camera && topic.name !== "/joy") level = "error";
     const note = gated ? `only while ${ctx.state.info.guide.labels[ctx.state.info.guide.deadman]} is held`
-      : camera ? "only with the camera started (camera:=true)" : "";
+      : camera ? (topic.name === "/local_map" ? "with the camera started, and only while a map is on screen" : "only with the camera started (camera:=true)") : "";
     return h("tr", {},
       h("td", {}, dot(level), " ", h("span", { class: "mono" }, topic.name)),
       h("td", { class: "muted" }, topic.type.split("/").pop()),
@@ -208,7 +265,7 @@ export function init(context) {
     return h("label", { class: "check small" }, input, label);
   };
   replace(tools,
-    toggle("IMU attitude", "attitude", true), toggle("Frames", "frames", true), toggle("Links", "skeleton", false), toggle("Terrain", "terrain", true),
+    toggle("IMU attitude", "attitude", true), toggle("Frames", "frames", true), toggle("Links", "skeleton", false), toggle("Map", "map", true),
     h("button", { class: "small", onclick: () => view?.resetView() }, "Reset view"));
   try {
     view = new RobotView($("#viewer"));
@@ -220,15 +277,36 @@ export function init(context) {
   } catch (error) {
     $("#viewer").append(h("p", { class: "empty" }, `WebGL unavailable: ${error.message}`));
   }
+  mapView = new MapView($("#map"), ctx.state.info.perception || {});
+  const modes = { robot: "Robot", path: "Path" };
+  const buttons = Object.entries(modes).map(([mode, label]) => {
+    const button = h("button", { class: mode === "robot" ? "on" : "", title: mode === "robot"
+      ? "The robot stays put, heading up: what is ahead of it"
+      : "The odometry's frame stays put, zoomed to the whole path: where the robot has been" }, label);
+    button.addEventListener("click", () => {
+      buttons.forEach((b) => b.classList.toggle("on", b === button));
+      mapView.set({ mode });
+    });
+    return button;
+  });
+  replace($("#map-tools"), h("div", { class: "seg" }, buttons),
+    h("button", { class: "small", title: "Forget the path drawn so far", onclick: () => {
+      trail.points = [];
+      trail.travelled = 0;
+      mapView.set({ trail: trail.points });
+    } }, "Clear path"));
+  setInterval(pollMap, 400);
   $("#problems-clear").addEventListener("click", () => ctx.act("problems/clear", {}, false));
   ctx.on("fast", onFast);
   ctx.on("slow", onSlow);
 }
 
 export function show() {
+  visible = true;
   view?.setVisible(true);
 }
 
 export function hide() {
+  visible = false;
   view?.setVisible(false);
 }

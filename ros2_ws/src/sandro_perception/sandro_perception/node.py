@@ -7,14 +7,16 @@ Publishes, all from height_profile.py's one estimate:
     wheel odometry with the IMU's attitude. Needs no camera.
   - `/local_map` (nav_msgs/OccupancyGrid, in `odom`) and `/clear_ahead` (std_msgs/Float32, m
     of free straight driving) at `local_map.publish_hz`: the obstacles the camera has seen.
-  - `/terrain_profile` (std_msgs/Float32MultiArray: the right track's heights, the left
-    track's, then the same 2 x k values as known flags, 1 or 0) at `publish_hz`.
   - `~/diagnostics` twice a second.
 
 `~/depth_preview` carries every few images at a quarter of the resolution (`preview.hz`,
 `preview.stride`; 16UC1 millimetres, stamped as the image was used, the intrinsics of the
 small image in frame_id), about 40 kB/s: light enough for policy_record.py's bag, and enough
 for recordings/replay_profile.py to run height_profile.py again on what the camera saw.
+
+The terrain profile for the policies (`/terrain_profile`) is no longer published: the
+library still computes it (`HeightProfile.profile()`, for sandro_rl's evaluator and the
+replay tool), the robot does not.
 
 Kept light, because on the Pi it shares the computer with the 300 Hz control loop: the two
 300 Hz topics (joint states, IMU) are not given to the executor; a 50 Hz timer takes whatever
@@ -38,10 +40,10 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
-from std_msgs.msg import Float32, Float32MultiArray
+from std_msgs.msg import Float32
 from tf2_ros import TransformBroadcaster
 
-from .height_profile import HeightProfile, Layout, Mount, Settings
+from .height_profile import HeightProfile, Mount, Settings
 
 LEGS = ("right_motor_inner", "right_motor_outer", "left_motor_inner", "left_motor_outer")
 STATE_HZ = 50.0     # joint states and IMU into the odometry; images are placed between samples
@@ -94,11 +96,9 @@ class HeightProfileNode(Node):
         mount = Mount(x_m=p("mount.x_m", cad.x_m), y_m=p("mount.y_m", cad.y_m), z_m=p("mount.z_m", cad.z_m),
                       pitch_rad=p("mount.pitch_rad", cad.pitch_rad), roll_rad=p("mount.roll_rad", cad.roll_rad),
                       yaw_rad=p("mount.yaw_rad", cad.yaw_rad))
-        layout = Layout(distances_m=tuple(p("layout.distances_m", list(Layout().distances_m))),
-                        half_track_m=p("layout.half_track_m", Layout().half_track_m))
         defaults = Settings()
         self.profile = HeightProfile(Settings(
-            layout=layout, mount=mount, cell_m=p("map.cell_m", defaults.cell_m),
+            mount=mount, cell_m=p("map.cell_m", defaults.cell_m),
             max_range_m=p("depth.max_range_m", defaults.max_range_m),
             min_range_m=p("depth.min_range_m", defaults.min_range_m),
             stride=p("depth.stride", defaults.stride), max_age_s=p("map.max_age_s", defaults.max_age_s),
@@ -111,6 +111,7 @@ class HeightProfileNode(Node):
         self.base_in_imu = tuple(p("odom.base_in_imu_m", [0.027, 0.0, -0.070]))
         self.clear_max = p("local_map.clear_max_m", 2.0)
         self.clear_ahead = float("nan")
+        self.map_counts: dict = {}
         # The IMU's roll when the body is level, as tasks.roll.imu_offset_rad of the controllers.
         self.imu_roll_offset = p("imu.roll_offset_rad", 0.0)
         preview_hz = p("preview.hz", 3.0)
@@ -136,11 +137,9 @@ class HeightProfileNode(Node):
         self.create_subscription(Image, depth_topic, self.on_depth, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, p("topics.camera_info", "/camera/camera/depth/camera_info"),
                                  self.on_info, qos_profile_sensor_data)
-        self.publisher = self.create_publisher(Float32MultiArray, p("topics.profile", "/terrain_profile"), 5)
         self.diagnostics = self.create_publisher(DiagnosticArray, "~/diagnostics", 5)
         self.preview = self.create_publisher(Image, "~/depth_preview", 2)
-        self.publish_every = max(1, round(STATE_HZ / p("publish_hz", 25.0)))
-        odom_hz, map_hz = p("odom.publish_hz", 50.0), p("local_map.publish_hz", 5.0)
+        odom_hz, map_hz = p("odom.publish_hz", 25.0), p("local_map.publish_hz", 5.0)
         self.odom_every = max(1, round(STATE_HZ / odom_hz)) if odom_hz > 0.0 else 0
         self.map_every = max(1, round(STATE_HZ / map_hz)) if map_hz > 0.0 else 0
         self.odom = self.create_publisher(Odometry, p("topics.odom", "/odom"), 10)
@@ -151,8 +150,7 @@ class HeightProfileNode(Node):
         self.create_timer(1.0 / STATE_HZ, self.on_timer)
         self.create_timer(0.5, self.on_diagnostics)
         self.get_logger().info(
-            f"odometry {self.odom_frame} -> {self.base_frame}; local map and terrain profile from {depth_topic}: {len(layout.distances_m)} points per wheel track, "
-            f"{layout.distances_m[0]:g}-{layout.distances_m[-1]:g} m ahead; camera {mount.x_m:g} m ahead of "
+            f"odometry {self.odom_frame} -> {self.base_frame}; local map from {depth_topic}; camera {mount.x_m:g} m ahead of "
             f"the IMU, pitched {math.degrees(mount.pitch_rad):.1f} deg down")
 
     def take_latest(self, name: str):
@@ -192,10 +190,6 @@ class HeightProfileNode(Node):
             self.publish_odometry(joints.header.stamp, imu.angular_velocity)
         if self.map_every and self.tick % self.map_every == 0:
             self.publish_local_map(joints.header.stamp)
-        if self.tick % self.publish_every == 0:
-            heights, known = self.profile.profile()
-            self.publisher.publish(Float32MultiArray(
-                data=[*heights.reshape(-1).tolist(), *known.reshape(-1).astype(float).tolist()]))
 
     def publish_odometry(self, stamp, rates) -> None:
         position, angles = self.profile.pose(self.base_in_imu)
@@ -221,6 +215,8 @@ class HeightProfileNode(Node):
         local = self.profile.local_map()
         cells, corner = local
         self.clear_ahead = self.profile.clear_ahead(local, self.clear_max)
+        self.map_counts = {"cells_known": float((cells >= 0).sum()), "cells_obstacle": float((cells == 100).sum()),
+                           "cells": float(cells.size)}
         self.clear.publish(Float32(data=self.clear_ahead))
         if self.local_map.get_subscription_count() == 0:
             return
@@ -276,9 +272,7 @@ class HeightProfileNode(Node):
                           odom_yaw_deg=math.degrees(angles[2]), speed_m_s=float(self.profile.speed))
             if math.isfinite(self.clear_ahead):
                 values["clear_ahead_m"] = self.clear_ahead
-            heights, known = self.profile.profile()
-            values.update(points_known=float(known.sum()), points=float(known.size),
-                          highest_m=float(heights.max()), lowest_m=float(heights.min()))
+            values.update(self.map_counts)
         fit = self.profile.last_fit
         if fit is not None:
             # Standing on a flat floor these are the mount's errors: add floor_pitch_deg to

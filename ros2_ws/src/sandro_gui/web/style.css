@@ -399,11 +399,40 @@ dialog label.check { margin-top: 10px; color: var(--muted); }
   .log-level, .log-source { display: none; }
 }
 
-/* Overview: the terrain profile from the depth camera */
-.camera-table { width: auto; margin-top: 4px; }
-.camera-table th, .camera-table td { padding: 3px 12px 3px 0; text-align: right; }
-.camera-table th:first-child { text-align: left; color: var(--muted); font-weight: normal; }
-.camera-values { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; }
+/* Overview: the map, the odometry and the camera (sandro_perception) */
+.perception { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(250px, 1fr); gap: 14px; align-items: start; }
+.map-wrap { min-width: 0; }
+.map { display: block; width: 100%; height: 440px; background: var(--well); border: 1px solid var(--line); border-radius: 4px; }
+.map-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; }
+.map-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.swatch { display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 1px solid var(--line-2); }
+.swatch.free { background: rgba(70, 177, 123, 0.35); }
+.swatch.obstacle { background: var(--error); }
+.swatch.unseen { background: var(--well); }
+.swatch.corridor { background: rgba(70, 177, 123, 0.16); border: 1px dashed var(--ok); }
+.swatch.view { background: rgba(111, 163, 209, 0.12); border-color: rgba(111, 163, 209, 0.45); }
+.swatch.path { height: 2px; border: none; background: var(--info); border-radius: 0; }
+.perception-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.clear-tile { background: var(--well); border: 1px solid var(--line); border-left: 3px solid var(--line-2); border-radius: 4px; padding: 10px 12px; }
+.clear-tile.ok { border-left-color: var(--ok); }
+.clear-tile.warn { border-left-color: var(--warn); }
+.clear-tile.error { border-left-color: var(--error); }
+.clear-label { color: var(--muted); font-size: 12px; }
+.clear-value { font: 30px/1.15 var(--mono); color: var(--bright); }
+.clear-tile.warn .clear-value { color: var(--warn); }
+.clear-tile.error .clear-value { color: var(--error); }
+.clear-bar { height: 5px; background: var(--raised); border-radius: 3px; margin-top: 8px; overflow: hidden; }
+.clear-bar i { display: block; height: 100%; background: var(--ok); }
+.clear-tile.warn .clear-bar i { background: var(--warn); }
+.clear-tile.error .clear-bar i { background: var(--error); }
+.camera-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; }
+.seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 4px; overflow: hidden; }
+.seg button { border: none; border-radius: 0; background: transparent; color: var(--muted); padding: 3px 10px; font-size: 12px; }
+.seg button.on { background: var(--raised); color: var(--bright); }
+@media (max-width: 900px) {
+  .perception { grid-template-columns: minmax(0, 1fr); }
+  .map { height: 340px; }
+}
 
 /* Drive: on-screen sticks for a phone */
 .drive { max-width: 760px; margin: 0 auto; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }

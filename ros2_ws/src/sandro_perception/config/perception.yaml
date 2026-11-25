@@ -1,5 +1,5 @@
-# The D435 on the front bracket and the terrain profile made from it
-# (sandro_perception/height_profile.py). Per-robot corrections go in
+# The D435 on the front bracket, and the odometry and local map made from it,
+# the wheels and the IMU (sandro_perception/height_profile.py). Per-robot corrections go in
 # sandro_bringup/config/sandro_real_overrides.yaml, as for the controllers.
 camera:
   camera:
@@ -17,7 +17,6 @@ camera:
 
 height_profile:
   ros__parameters:
-    publish_hz: 25.0
     preview:
       # ~/depth_preview: every few images at 1/stride of the resolution, for the
       # recordings (recordings/replay_profile.py). 0 Hz turns it off.
@@ -40,11 +39,6 @@ height_profile:
       yaw_rad: 0.0
     imu:
       roll_offset_rad: 0.0      # tasks.roll.imu_offset_rad of the controllers
-    layout:
-      # Where the profile is sampled, m ahead of each axle. A contract with
-      # the policies trained on it: do not change it under a deployed policy.
-      distances_m: [0.10, 0.20, 0.30, 0.45, 0.60, 0.80, 1.05, 1.35]
-      half_track_m: 0.152
     depth:
       stride: 2
       min_range_m: 0.25
@@ -56,7 +50,7 @@ height_profile:
       # /odom and the odom -> base_link transform: wheel odometry with the
       # IMU's attitude (its yaw drifts slowly; nothing corrects it yet). Runs
       # without a camera. One node only may publish this transform.
-      publish_hz: 50.0          # 0: neither
+      publish_hz: 25.0          # 0: neither
       publish_tf: true
       frame: odom
       base_frame: base_link

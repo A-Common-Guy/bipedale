@@ -271,7 +271,7 @@ def _setup(context):
     # waits for it: odom:=true starts its node for the odometry (/odom and the
     # odom -> base_link transform, from the wheels and the IMU: any hardware);
     # camera:=true starts the node and the D435, which adds the local obstacle
-    # map and the terrain profile.
+    # map.
     camera = _truth(LaunchConfiguration("camera").perform(context))
     if camera or _truth(LaunchConfiguration("odom").perform(context)):
         perception = _package("sandro_perception")
@@ -336,8 +336,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "camera", default_value="false",
             description="real only: start the D435 (depth 424x240 at 15 Hz) with the odometry, "
-                        "the local obstacle map (/local_map, /clear_ahead) and the terrain "
-                        "profile (sandro_perception)",
+                        "and the local obstacle map (/local_map, /clear_ahead; sandro_perception)",
         ),
         DeclareLaunchArgument(
             "odom", default_value="false",
