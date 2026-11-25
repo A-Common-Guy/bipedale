@@ -9,7 +9,7 @@
 
 const COLOURS = {
   well: "#0f1113", grid: "#1c2025", gridStrong: "#272c33", text: "#8b939c", dim: "#5d656e",
-  free: [70, 177, 123, 70], obstacle: [224, 87, 79, 255],
+  free: [70, 177, 123, 70], obstacle: [224, 87, 79, 255], drop: [154, 107, 214, 255],
   ok: "#46b17b", warn: "#d9a23a", error: "#e0574f", info: "#6fa3d1", bright: "#eef1f3",
 };
 const BODY = { ahead: 0.09, behind: -0.09, half: 0.11 };      // the torso box, about base_link
@@ -31,6 +31,11 @@ export class MapView {
     this.steer = null;        // rad: the heading the drive assist steers to
     this.stop = null;         // m: where the drive assist holds the robot, when it is on
     this.avoid = null;        // m: from where it steers, in avoid mode
+    this.cliffStop = null;    // m: where the cliff guard holds the robot, when it is on
+    this.drop = null;         // m: the nearest edge of a drop in the track
+    this.target = null;       // [range m, bearing rad]: the thing to follow
+    this.following = false;   // the follow buttons are held
+    this.followDistance = null;
     this.cells = document.createElement("canvas");
     this.cellsOf = null;
     new ResizeObserver(() => this.draw()).observe(canvas);
@@ -54,7 +59,8 @@ export class MapView {
       for (let ix = 0; ix < map.width; ix++) {
         const c = map.cells[iy * map.width + ix];
         if (c === " ") continue;
-        pixels.data.set(c === "#" ? COLOURS.obstacle : COLOURS.free, 4 * ((map.height - 1 - iy) * map.width + ix));
+        pixels.data.set(c === "#" ? COLOURS.obstacle : c === "v" ? COLOURS.drop : COLOURS.free,
+          4 * ((map.height - 1 - iy) * map.width + ix));
       }
     }
     ctx.putImageData(pixels, 0, 0);
@@ -210,7 +216,8 @@ export class MapView {
     // (solid) and from where one makes it steer (dotted).
     {
       const reach = g.half_track_m + g.corridor_margin_m;
-      for (const [distance, colour, dash] of [[this.stop, COLOURS.error, []], [this.avoid, COLOURS.info, [2, 4]]]) {
+      for (const [distance, colour, dash] of [[this.stop, COLOURS.error, []], [this.avoid, COLOURS.info, [2, 4]],
+        [this.cliffStop !== null && this.drop !== null && this.drop < g.clear_max_m - 1e-3 ? this.drop - this.cliffStop : null, "#9a6bd6", []]]) {
         if (distance === null || distance === undefined) continue;
         line([body(distance, reach + 0.05), body(distance, -reach - 0.05)]);
         ctx.strokeStyle = colour;
@@ -239,6 +246,33 @@ export class MapView {
         ctx.arc(px, py, chosen ? 4 : 2.5, 0, 2 * Math.PI);
         ctx.fillStyle = chosen ? COLOURS.bright : COLOURS.warn;
         ctx.fill();
+      }
+    }
+    // The thing to follow: a ring where it stands, strong while it is followed, and the
+    // distance the robot keeps to it.
+    if (this.target) {
+      const [range, bearing] = this.target;
+      const centre = body(range * Math.cos(bearing), range * Math.sin(bearing));
+      const [tx, ty] = at(...centre);
+      const colour = this.following ? "#e8c547" : "rgba(232, 197, 71, 0.55)";
+      line([body(0, 0), centre]);
+      ctx.strokeStyle = colour;
+      ctx.setLineDash(this.following ? [] : [4, 4]);
+      ctx.lineWidth = this.following ? 2 : 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(tx, ty, 0.14 * v.scale, 0, 2 * Math.PI);
+      ctx.lineWidth = this.following ? 3 : 1.5;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      if (this.following && this.followDistance) {
+        ctx.beginPath();
+        ctx.arc(tx, ty, this.followDistance * v.scale, 0, 2 * Math.PI);
+        ctx.strokeStyle = "rgba(232, 197, 71, 0.3)";
+        ctx.setLineDash([2, 5]);
+        ctx.stroke();
+        ctx.setLineDash([]);
       }
     }
     // The robot: torso, the two wheels, and which way it faces.

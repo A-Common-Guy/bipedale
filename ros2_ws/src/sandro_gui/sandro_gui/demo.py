@@ -237,7 +237,9 @@ class DemoRos:
                        for name, section in config.items() if name != "controller_manager"}
         self.params["/joy_teleop"] = {"speed_fraction": 1.0, "deadman_button": 9,
                                       "handover_height_m": 0.17, "assist.mode": "off", "assist.stop_m": 0.3,
-                                      "assist.avoid_within_m": 1.2, "assist.decel_m_s2": 0.5}
+                                      "assist.avoid_within_m": 1.2, "assist.decel_m_s2": 0.5, "assist.cliff": False,
+                                      "assist.cliff_stop_m": 0.5, "assist.follow_distance_m": 0.8,
+                                      "assist.follow_speed_m_s": 0.4}
         self.baseline = {node: dict(values) for node, values in self.params.items()}
         self._joy: tuple[float, dict] | None = None
 
@@ -265,6 +267,12 @@ class DemoRos:
     def _pose(self) -> tuple[float, float, float]:
         yaw = 0.05 * self.robot.t()
         return 3.0 * math.sin(yaw), 3.0 * (1.0 - math.cos(yaw)), yaw
+
+    PIT = (-1.3, -0.5, 5.4, 7.2)        # x0, x1, y0, y1: a stair down beside the path
+
+    @classmethod
+    def _pit(cls, x: float, y: float) -> bool:
+        return cls.PIT[0] < x < cls.PIT[1] and cls.PIT[2] < y < cls.PIT[3]
 
     @classmethod
     def _solid(cls, x: float, y: float) -> bool:
@@ -298,12 +306,14 @@ class DemoRos:
                     # Only the face the camera sees: a solid cell beside a free one.
                     edge = self._solid(cx, cy) and not all(
                         self._solid(cx + ex, cy + ey) for ex, ey in ((cell, 0), (-cell, 0), (0, cell), (0, -cell)))
-                    row.append("#" if edge else " " if self._solid(cx, cy) else ".")
+                    near = ((cell, 0), (-cell, 0), (0, cell), (0, -cell))
+                    pit = self._pit(cx, cy) and not all(self._pit(cx + ex, cy + ey) for ex, ey in near)
+                    row.append("v" if pit else "#" if edge else " " if self._solid(cx, cy) or self._pit(cx, cy) else ".")
             rows.append("".join(row))
         return {"age_s": 0.1, "frame": "odom", "resolution": cell, "width": n, "height": n,
                 "origin": [i0 * cell, j0 * cell], "cells": "".join(rows)}
 
-    def _clear(self, angle: float = 0.0) -> float:
+    def _clear(self, angle: float = 0.0, drops_only: bool = False) -> float:
         x, y, yaw = self._pose()
         heading = yaw + angle
         for k in range(1, 100):
@@ -311,9 +321,14 @@ class DemoRos:
             for left in (-0.23, -0.115, 0.0, 0.115, 0.23):
                 px = x + ahead * math.cos(heading) - left * math.sin(heading)
                 py = y + ahead * math.sin(heading) + left * math.cos(heading)
-                if self._solid(px, py) and self._seen(px - x, py - y, yaw):
+                if (self._pit(px, py) or (self._solid(px, py) and not drops_only)) and self._seen(px - x, py - y, yaw):
                     return ahead
         return 2.0
+
+    def _target(self) -> list | None:
+        """Somebody walking ahead of the demo robot, in and out of its view."""
+        t = self.robot.t()
+        return None if t % 30.0 > 22.0 else [1.0 + 0.3 * math.sin(0.5 * t), 0.35 * math.sin(0.3 * t)]
 
     def _clear_ahead(self) -> float:
         return self._clear()
@@ -321,6 +336,9 @@ class DemoRos:
     def _assist(self, fan: list) -> dict:
         """What joy_teleop would report for the demo's fan with the stick held forward."""
         tuning = {k[7:]: v for k, v in self.params["/joy_teleop"].items() if k.startswith("assist.") and k != "assist.mode"}
+        drop = self._clear(drops_only=True)
+        tuning.update(drop_m=None if drop >= 2.0 else round(drop, 2), following=False, target=self._target(),
+                      cliff_limiting=bool(tuning["cliff"]) and drop < tuning["cliff_stop_m"] + 0.3)
         mode = self.params["/joy_teleop"]["assist.mode"]
         clear = self._clear()
         limit = None if clear >= 2.0 or mode == "off" else round(
@@ -346,7 +364,7 @@ class DemoRos:
                  "/cmd_vel": {"hz": 0.0, "age_s": None, "count": 0},
                  "/odom": {"hz": 25.0, "age_s": 0.02, "count": 1},
                  "/clear_ahead": {"hz": 5.0, "age_s": 0.1, "count": 1},
-                 "/clear_fan": {"hz": 5.0, "age_s": 0.1, "count": 1},
+                 "/drive_hints": {"hz": 5.0, "age_s": 0.1, "count": 1},
                  "/local_map": {"hz": 5.0, "age_s": 0.1, "count": 1}}
         joy, joy_age, command = self._teleop()
         return {"joints": joints, "joints_age_s": 0.003, "imu": self.robot.imu(),
@@ -358,7 +376,8 @@ class DemoRos:
 
     def _fan_and_assist(self) -> dict:
         fan = [[math.radians(a), self._clear(math.radians(a))] for a in range(-60, 61, 15)]
-        return {"clear_fan": fan, "assist": self._assist(fan)}
+        drop = self._clear(drops_only=True)
+        return {"clear_fan": fan, "assist": self._assist(fan), "drop_ahead": drop, "follow_target": self._target()}
 
     def _diagnostics(self, name: str) -> dict:
         kind = self.types[name].split("/")[-1]

@@ -55,9 +55,9 @@
           <div class="map-wrap">
             <canvas id="map" class="map"></canvas>
             <div class="map-legend small muted">
-              <span><i class="swatch free"></i>floor seen</span><span><i class="swatch obstacle"></i>obstacle</span>
+              <span><i class="swatch free"></i>floor seen</span><span><i class="swatch obstacle"></i>obstacle</span><span><i class="swatch drop"></i>drop</span>
               <span><i class="swatch unseen"></i>not seen</span><span><i class="swatch corridor"></i>free straight ahead</span>
-              <span><i class="swatch view"></i>camera view</span><span><i class="swatch fan"></i>free along other headings</span><span><i class="swatch stop"></i>stops here</span><span><i class="swatch avoid"></i>steers from here</span><span><i class="swatch path"></i>path driven</span>
+              <span><i class="swatch view"></i>camera view</span><span><i class="swatch fan"></i>free along other headings</span><span><i class="swatch stop"></i>stops here</span><span><i class="swatch avoid"></i>steers from here</span><span><i class="swatch target"></i>thing to follow</span><span><i class="swatch path"></i>path driven</span>
             </div>
           </div>
           <div class="perception-side">
@@ -65,6 +65,7 @@
               <div class="assist-head"><span class="clear-label" title="What joy_teleop does to the gamepad's or the Drive page's command for the obstacles ahead. An aid for the driver, not a safety function: it sees only what the camera has seen.">Drive assist</span><div id="assist-modes" class="seg"></div></div>
               <div id="assist-status" class="small muted"></div>
               <div id="assist-tuning" class="assist-tuning"></div>
+              <div id="follow-status" class="small muted follow-status"></div>
             </div>
             <div id="clear-tile" class="clear-tile"></div>
             <div id="odom-values" class="reading-group"></div>

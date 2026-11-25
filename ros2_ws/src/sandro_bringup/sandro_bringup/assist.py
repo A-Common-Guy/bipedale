@@ -1,8 +1,9 @@
 """Drive assist: what joy_teleop does to the driver's command for the obstacles ahead.
 
-Plain Python, no ROS. The input is sandro_perception's /clear_fan: how far the robot's
-track is free along its heading and along a fan of headings to either side, from the
-map of what the depth camera has seen. Three modes, chosen while driving:
+Plain Python, no ROS. The input is sandro_perception's /drive_hints, from the map of
+what the depth camera has seen: how far the robot's track is free along its heading and
+along a fan of headings to either side, how far the nearest edge of a drop is, and where
+the thing to follow stands. Three modes, chosen while driving:
 
     off    the command goes out as the sticks give it.
     slow   the forward speed is limited so that the robot can stop `stop_m` short of
@@ -14,6 +15,18 @@ map of what the depth camera has seen. Three modes, chosen while driving:
            spot until its track is free and drives on: hold the stick forward and it
            finds its way around a box. Where no heading is better than straight on
            (a wall across the way) it only stops.
+
+Beside the mode, two things of their own:
+
+    cliff guard  (`cliff`) the forward speed is limited so that the robot stops
+           `cliff_stop_m` short of the edge of a drop in its track: a stair down, a
+           kerb, a table's edge. In every mode, off too; a drop is worse than a bump, so
+           its distance is its own and larger.
+    follow       while the driver holds the follow button with the deadman, the robot
+           drives after the thing the camera tracks (what stood in front of it: a
+           person's legs) and keeps `follow_distance_m` to it, turning to face it. The
+           sticks are ignored meanwhile; the speed limits above hold, and steering
+           around obstacles is off (the thing followed is one). No target: it stands.
 
 An aid for the driver, not a safety function: the camera sees 87 degrees ahead from
 0.35 m, nothing behind or beside the robot, nothing thinner than a few centimetres and
@@ -42,6 +55,14 @@ class Settings:
     steer_gain_per_s: float = 2.0   # yaw rate per radian to the chosen heading
     steer_max_rad_s: float = 1.0    # the most yaw rate the assist adds
     keep_side_m: float = 0.3        # the other side must be this much better to change sides
+    cliff_stop_m: float = 0.5       # the cliff guard: stand still this far from the edge of a drop
+    follow_distance_m: float = 0.8  # follow: the distance kept to the target
+    follow_gain_per_s: float = 1.0  # forward speed per metre of distance error
+    follow_speed_m_s: float = 0.4   # the most forward speed while following
+    follow_back_m_s: float = 0.15   # the most it backs away from a target that comes closer
+    follow_deadband_m: float = 0.08 # no forward motion for a distance error within this
+    follow_yaw_gain_per_s: float = 2.0   # yaw rate per radian of bearing
+    follow_yaw_rad_s: float = 1.2   # the most yaw rate while following
 
 
 @dataclass
@@ -53,6 +74,19 @@ class State:
     limiting: bool = False          # the driver asked for more than the limit
     steer_rad: float = 0.0          # the heading steered towards, to the left of the robot's
     yaw_rad_s: float = 0.0          # the yaw rate added
+    cliff: bool = False             # the cliff guard is on
+    drop_m: float | None = None     # the nearest edge of a drop in the track, None when there is none
+    cliff_limiting: bool = False    # the cliff guard is what holds the speed down
+    following: bool = False         # the follow button is held
+    target: tuple | None = None     # (range m, bearing rad) of the thing followed
+
+
+@dataclass
+class Hints:
+    """/drive_hints, decoded."""
+    fan: list                       # [(rad to the left, m free), ...]
+    drop_m: float                   # m to the nearest edge of a drop in the track (clear_max_m: none)
+    target: tuple | None            # (range m, bearing rad) of the thing to follow
 
 
 def speed_limit(clear_m: float, s: Settings) -> float | None:
@@ -80,29 +114,61 @@ def best_heading(fan: list[tuple[float, float]], previous_rad: float, s: Setting
     return best
 
 
-def apply(mode: str, forward: float, yaw: float, fan: list[tuple[float, float]] | None,
+def follow_command(target: tuple | None, s: Settings) -> tuple[float, float]:
+    """(forward m/s, yaw rad/s) that keeps follow_distance_m to the target and faces it;
+    standing still without one."""
+    if target is None:
+        return 0.0, 0.0
+    distance, bearing = target
+    error = distance - s.follow_distance_m
+    forward = 0.0 if abs(error) < s.follow_deadband_m else s.follow_gain_per_s * error
+    # Facing away from it, turn first: driving on would lose it from the camera's view.
+    forward *= math.cos(abs(bearing) * 2.0) if abs(bearing) < math.pi / 4.0 else 0.0
+    forward = max(-s.follow_back_m_s, min(s.follow_speed_m_s, forward))
+    yaw = max(-s.follow_yaw_rad_s, min(s.follow_yaw_rad_s, s.follow_yaw_gain_per_s * bearing))
+    return forward, yaw
+
+
+def apply(mode: str, forward: float, yaw: float, hints: Hints | list | None,
           age_s: float | None, yaw_limit: float, previous: State | None = None,
-          s: Settings | None = None) -> tuple[float, float, State]:
-    """(forward, yaw, state) for the driver's (forward m/s, yaw rad/s). fan: /clear_fan as
-    (rad, m) pairs, age_s: how old it is; yaw_limit: the running controller's yaw limit."""
+          s: Settings | None = None, cliff: bool = False, follow: bool = False) -> tuple[float, float, State]:
+    """(forward, yaw, state) for the driver's (forward m/s, yaw rad/s). hints: /drive_hints
+    (or only its fan, as (rad, m) pairs), age_s: how old it is; yaw_limit: the running
+    controller's yaw limit; cliff: the cliff guard is on; follow: the follow button is held."""
     s = s or Settings()
-    state = State(mode=mode if mode in MODES else "off")
-    if state.mode == "off":
-        return forward, yaw, state
-    if not fan or age_s is None or age_s > s.timeout_s:
+    if hints is not None and not isinstance(hints, Hints):
+        hints = Hints(fan=list(hints), drop_m=s.clear_max_m, target=None) if hints else None
+    state = State(mode=mode if mode in MODES else "off", cliff=cliff, following=follow)
+    fresh = hints is not None and bool(hints.fan) and age_s is not None and age_s <= s.timeout_s
+    if follow:
+        # Without the camera there is nothing to follow: the robot stands.
+        state.target = hints.target if fresh else None
+        forward, yaw = follow_command(state.target, s)
+    if not fresh or (state.mode == "off" and not cliff and not follow):
         return forward, yaw, state
     state.data = True
-    # The fan is age_s old and the robot has driven on since.
-    ahead = min(fan, key=lambda pair: abs(pair[0]))[1]
-    travelled = max(0.0, forward) * age_s if ahead < s.clear_max_m - 1e-3 else 0.0
-    state.clear_m = max(0.0, ahead - travelled)
-    state.limit_m_s = speed_limit(state.clear_m, s)
+    fan = hints.fan
+    # The hints are age_s old and the robot has driven on since.
+    travelled = max(0.0, forward) * age_s
+    limits = []
+    if state.mode != "off" or follow:
+        ahead = min(fan, key=lambda pair: abs(pair[0]))[1]
+        state.clear_m = max(0.0, ahead - (travelled if ahead < s.clear_max_m - 1e-3 else 0.0))
+        state.limit_m_s = speed_limit(state.clear_m, s)
+        if state.limit_m_s is not None:
+            limits.append((state.limit_m_s, False))
+    if cliff and hints.drop_m < s.clear_max_m - 1e-3:
+        state.drop_m = max(0.0, hints.drop_m - travelled)
+        limits.append((math.sqrt(2.0 * s.decel_m_s2 * max(0.0, state.drop_m - s.cliff_stop_m)), True))
     if forward <= 0.0:
         return forward, yaw, state
     out = forward
-    if state.limit_m_s is not None and forward > state.limit_m_s:
-        out, state.limiting = state.limit_m_s, True
-    if state.mode == "avoid" and state.clear_m < s.avoid_within_m:
+    if limits:
+        limit, by_cliff = min(limits)
+        state.limit_m_s = limit
+        if forward > limit:
+            out, state.limiting, state.cliff_limiting = limit, True, by_cliff
+    if state.mode == "avoid" and not follow and state.clear_m is not None and state.clear_m < s.avoid_within_m:
         state.steer_rad = best_heading(fan, previous.steer_rad if previous else 0.0, s)
         if state.steer_rad:
             state.yaw_rad_s = max(-s.steer_max_rad_s, min(s.steer_max_rad_s, s.steer_gain_per_s * state.steer_rad))
@@ -110,8 +176,21 @@ def apply(mode: str, forward: float, yaw: float, fan: list[tuple[float, float]] 
     return out, yaw, state
 
 
+def hints(data) -> Hints | None:
+    """/drive_hints' data ([drop m, target range m, target bearing rad, then (rad, m)
+    pairs]); None when it is not that."""
+    values = [float(v) for v in data]
+    if len(values) < 5 or len(values) % 2 == 0 or not math.isfinite(values[0]):
+        return None
+    fan = fan_pairs(values[3:])
+    if fan is None:
+        return None
+    target = (values[1], values[2]) if math.isfinite(values[1]) and math.isfinite(values[2]) else None
+    return Hints(fan=fan, drop_m=values[0], target=target)
+
+
 def fan_pairs(data) -> list[tuple[float, float]] | None:
-    """/clear_fan's data as (rad, m) pairs; None when it is not that."""
+    """A fan's values as (rad, m) pairs; None when they are not that."""
     values = [float(v) for v in data]
     if len(values) < 2 or len(values) % 2 or not all(math.isfinite(v) for v in values):
         return None

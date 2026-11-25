@@ -599,12 +599,15 @@ class Panel:
     ASSIST_MODES = {"off": "off", "slow": "slow down before obstacles", "avoid": "slow down and steer around obstacles"}
 
     # What the Perception panel tunes, with the range it may ask for.
-    ASSIST_TUNING = {"stop_m": (0.15, 1.5), "avoid_within_m": (0.3, 2.0), "decel_m_s2": (0.1, 2.0)}
+    ASSIST_TUNING = {"stop_m": (0.15, 1.5), "avoid_within_m": (0.3, 2.0), "decel_m_s2": (0.1, 2.0),
+                     "cliff_stop_m": (0.2, 1.5), "follow_distance_m": (0.5, 1.5), "follow_speed_m_s": (0.1, 0.8)}
 
     def assist(self, body: dict) -> dict:
         """joy_teleop's drive assist (sandro_bringup/assist.py): its mode (off, slow or avoid)
         and its distances: stop_m, how far from an obstacle the robot stands still, and
-        avoid_within_m, how near an obstacle is before it steers around it. They act on what
+        avoid_within_m, how near an obstacle is before it steers around it; the cliff guard
+        (cliff: true or false, cliff_stop_m from the edge of a drop); and follow's
+        follow_distance_m to the thing followed. They act on what
         the gamepad or the Drive page's sticks ask for, only with the camera, and last until
         the stack is restarted (teleop.yaml has the values it starts with)."""
         changes = {}
@@ -613,6 +616,10 @@ class Panel:
             if mode not in self.ASSIST_MODES:
                 raise ValueError("the drive assist is off, slow or avoid")
             changes["mode"] = mode
+        if "cliff" in body:
+            if not isinstance(body["cliff"], bool):
+                raise ValueError("cliff is true or false")
+            changes["cliff"] = body["cliff"]
         for name, (low, high) in self.ASSIST_TUNING.items():
             if name in body:
                 try:
@@ -623,12 +630,13 @@ class Panel:
                     raise ValueError(f"{name} is within {low:g} to {high:g}")
                 changes[name] = value
         if not changes:
-            raise ValueError("nothing to set: mode, " + ", ".join(self.ASSIST_TUNING))
+            raise ValueError("nothing to set: mode, cliff, " + ", ".join(self.ASSIST_TUNING))
         for name, value in changes.items():
             ok, reason = self._ros().set_parameter("/joy_teleop", f"assist.{name}", value)
             if not ok:
                 raise ValueError(reason or "joy_teleop refused: is the stack running with gamepad teleop?")
-        told = [f"{self.ASSIST_MODES[v]}" if k == "mode" else f"{k} {v:g}" for k, v in changes.items()]
+        told = [self.ASSIST_MODES[v] if k == "mode" else f"cliff guard {'on' if v else 'off'}" if k == "cliff"
+                else f"{k} {v:g}" for k, v in changes.items()]
         return dict(changes, message="drive assist: " + ", ".join(told))
 
     YAW_FILTER = "action.wheel_differential_filter_hz"

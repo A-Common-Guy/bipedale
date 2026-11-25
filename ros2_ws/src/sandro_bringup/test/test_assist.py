@@ -78,7 +78,60 @@ def test_avoid_keeps_the_side_it_chose():
     assert assist.apply("avoid", 0.5, 0.0, post, 0.0, 1.5, mirrored)[2].steer_rad == -first.steer_rad
 
 
-def test_the_fan_message():
-    assert assist.fan_pairs([0.0, 1.5, 0.26, 2.0]) == [(0.0, 1.5), (0.26, 2.0)]
-    assert assist.fan_pairs([0.0, 1.5, 0.26]) is None and assist.fan_pairs([]) is None
-    assert assist.fan_pairs([0.0, float("nan")]) is None
+def test_the_hints_message():
+    nan = float("nan")
+    read = assist.hints([2.0, nan, nan, 0.0, 1.5, 0.26, 2.0])
+    assert read.fan == [(0.0, 1.5), (0.26, 2.0)] and read.drop_m == 2.0 and read.target is None
+    assert assist.hints([0.9, 1.1, -0.2, 0.0, 1.5]).target == (1.1, -0.2)
+    for bad in ([], [2.0, nan, nan], [2.0, nan, nan, 0.0], [2.0, nan, nan, 0.0, nan], [nan, 1.0, 0.0, 0.0, 1.5]):
+        assert assist.hints(bad) is None
+
+
+def hints(drop=2.0, target=None, **blocked):
+    return assist.Hints(fan=fan(**blocked), drop_m=drop, target=target)
+
+
+def test_the_cliff_guard_stops_short_of_a_drop_in_every_mode():
+    s = assist.Settings()
+    # Off, with the guard: the drop limits the speed, an obstacle does not.
+    forward, yaw, state = assist.apply("off", 0.5, 0.2, hints(drop=0.7, p0=0.7), 0.0, 1.5, cliff=True)
+    assert abs(forward - math.sqrt(2 * s.decel_m_s2 * (0.7 - s.cliff_stop_m))) < 1e-9 and yaw == 0.2
+    assert state.cliff_limiting and state.limiting and state.drop_m == 0.7
+    assert assist.apply("off", 0.5, 0.0, hints(drop=2.0, p0=0.4), 0.0, 1.5, cliff=True)[0] == 0.5
+    assert assist.apply("off", 0.5, 0.0, hints(drop=0.5), 0.0, 1.5, cliff=True)[0] == 0.0
+    # Without the guard a drop is an obstacle like any other, at the obstacle's distance.
+    assert assist.apply("off", 0.5, 0.0, hints(drop=0.4, p0=0.4), 0.0, 1.5)[0] == 0.5
+    forward, _, state = assist.apply("slow", 0.5, 0.0, hints(drop=0.45, p0=0.45), 0.0, 1.5)
+    assert 0.0 < forward < 0.5 and not state.cliff_limiting
+    # With both, the stricter one holds: the drop's larger distance.
+    forward, _, state = assist.apply("slow", 0.5, 0.0, hints(drop=0.45, p0=0.45), 0.0, 1.5, cliff=True)
+    assert forward == 0.0 and state.cliff_limiting
+    # Reversing away from the edge stays free; stale hints are no data.
+    assert assist.apply("off", -0.3, 0.0, hints(drop=0.2), 0.0, 1.5, cliff=True)[0] == -0.3
+    assert assist.apply("off", 0.5, 0.0, hints(drop=0.2), 1.0, 1.5, cliff=True)[0] == 0.5
+
+
+def test_follow_keeps_its_distance_and_faces_the_target():
+    s = assist.Settings()
+    # Too far and to the left: forward and turning left, whatever the sticks say.
+    forward, yaw, state = assist.apply("off", -0.5, -1.0, hints(target=(1.4, 0.3), p0=1.4), 0.0, 1.5, follow=True)
+    assert 0.0 < forward <= s.follow_speed_m_s and yaw > 0.0 and state.following and state.target == (1.4, 0.3)
+    # At its distance: standing, still turning to face it.
+    forward, yaw, _ = assist.apply("off", 0.5, 0.0, hints(target=(0.82, -0.2), p0=0.8), 0.0, 1.5, follow=True)
+    assert forward == 0.0 and yaw < 0.0
+    # It comes closer: backing away, slowly.
+    assert assist.apply("off", 0.0, 0.0, hints(target=(0.4, 0.0), p0=0.4), 0.0, 1.5, follow=True)[0] == -s.follow_back_m_s
+    # Far off to the side: turn first.
+    forward, yaw, _ = assist.apply("off", 0.0, 0.0, hints(target=(1.5, 0.9)), 0.0, 1.5, follow=True)
+    assert forward == 0.0 and yaw == s.follow_yaw_rad_s
+    # No target, or no camera: it stands, the sticks stay ignored.
+    for data, age in ((hints(), 0.0), (None, None), (hints(target=(1.4, 0.0)), 2.0)):
+        forward, yaw, state = assist.apply("avoid", 0.5, 0.7, data, age, 1.5, follow=True)
+        assert (forward, yaw) == (0.0, 0.0) and state.target is None
+    # The speed limits hold while following, and it does not steer around what it follows.
+    forward, yaw, state = assist.apply("avoid", 0.0, 0.0, hints(target=(1.6, 0.0), p0=0.45, m15=0.45), 0.0, 1.5, follow=True)
+    assert 0.0 < forward < s.follow_gain_per_s * 0.8 and yaw == 0.0 and state.limiting
+    forward, _, state = assist.apply("off", 0.0, 0.0, hints(target=(1.6, 0.0), drop=0.5), 0.0, 1.5, cliff=True, follow=True)
+    assert forward == 0.0 and state.cliff_limiting
+    # Released, the sticks drive again.
+    assert assist.apply("off", 0.3, 0.1, hints(target=(1.4, 0.3)), 0.0, 1.5)[:2] == (0.3, 0.1)

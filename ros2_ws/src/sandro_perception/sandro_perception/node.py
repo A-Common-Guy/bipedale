@@ -7,9 +7,11 @@ Publishes, all from height_profile.py's one estimate:
     wheel odometry with the IMU's attitude. Needs no camera.
   - `/local_map` (nav_msgs/OccupancyGrid, in `odom`) and `/clear_ahead` (std_msgs/Float32, m
     of free straight driving) at `local_map.publish_hz`: the obstacles the camera has seen.
-  - `/clear_fan` (std_msgs/Float32MultiArray) with them: the same free distance along
-    several headings, as pairs (rad to the left of the robot's heading, m). joy_teleop's
-    drive assist slows down and steers on it.
+  - `/drive_hints` (std_msgs/Float32MultiArray) for joy_teleop's drive assist
+    (sandro_bringup/assist.py reads it): [m to the nearest edge of a drop in the robot's
+    track, the range (m) and bearing (rad to the left) of the thing to follow or NaN, NaN,
+    then the free distance along several headings as pairs (rad to the left of the robot's
+    heading, m)]. With the map, and again after every depth image for the target.
   - `~/diagnostics` twice a second, with where this node's time goes (`load_*_pct` of one
     core per part, `cpu_pct` of the whole process, `tick_hz` and `tick_gap_ms` of its
     50 Hz state timer).
@@ -32,6 +34,7 @@ image costs about 8 ms, 15 times a second, and a state sample under 1 ms, 50 tim
 from __future__ import annotations
 
 import math
+import os
 import time
 
 import numpy as np
@@ -48,6 +51,8 @@ from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from std_msgs.msg import Float32, Float32MultiArray
 from tf2_ros import TransformBroadcaster
 
+from .follow import Follower
+from .follow import Settings as FollowSettings
 from .height_profile import HeightProfile, Mount, Settings
 
 LEGS = ("right_motor_inner", "right_motor_outer", "left_motor_inner", "left_motor_outer")
@@ -139,7 +144,15 @@ class HeightProfileNode(Node):
             stride=p("depth.stride", defaults.stride), max_age_s=p("map.max_age_s", defaults.max_age_s),
             step_m=p("local_map.step_m", defaults.step_m), gap_m=p("local_map.gap_m", defaults.gap_m),
             slope=p("local_map.slope", defaults.slope),
-            corridor_margin_m=p("local_map.corridor_margin_m", defaults.corridor_margin_m)))
+            corridor_margin_m=p("local_map.corridor_margin_m", defaults.corridor_margin_m),
+            drop_m=p("local_map.drop_m", defaults.drop_m), void_floor=p("local_map.void_floor", defaults.void_floor)))
+        # Something to follow (follow.py): what stands in front of the robot, kept track of.
+        follow = FollowSettings()
+        self.follower = Follower(FollowSettings(
+            gate_far_m=p("follow.gate_far_m", follow.gate_far_m), gate_half_m=p("follow.gate_half_m", follow.gate_half_m),
+            max_width_m=p("follow.max_width_m", follow.max_width_m), lost_s=p("follow.lost_s", follow.lost_s))
+        ) if p("follow.enable", True) else None
+        self.hints = None               # (drop ahead, the fan's distances), as last computed with the map
         # Odometry: the pose of base_frame (base_in_imu_m: its origin in the IMU's frame, the
         # inverse of the URDF's imu_mount) in odom_frame.
         self.odom_frame, self.base_frame = p("odom.frame", "odom"), p("odom.base_frame", "base_link")
@@ -186,7 +199,7 @@ class HeightProfileNode(Node):
         self.tf = TransformBroadcaster(self) if p("odom.publish_tf", True) else None
         self.local_map = self.create_publisher(OccupancyGrid, p("topics.local_map", "/local_map"), 1)
         self.clear = self.create_publisher(Float32, p("topics.clear_ahead", "/clear_ahead"), 5)
-        self.clear_fan = self.create_publisher(Float32MultiArray, p("topics.clear_fan", "/clear_fan"), 5)
+        self.drive_hints = self.create_publisher(Float32MultiArray, p("topics.drive_hints", "/drive_hints"), 5)
         self.tick = 0
         self.create_timer(1.0 / STATE_HZ, self.on_timer)
         self.create_timer(0.5, self.on_diagnostics)
@@ -264,10 +277,12 @@ class HeightProfileNode(Node):
         cells, corner = local
         fan = self.profile.clear_fan(self.fan, local, self.clear_max)
         self.clear_ahead = float(fan[self.fan.index(0.0)])
-        self.clear_fan.publish(Float32MultiArray(
-            data=[float(v) for pair in zip(self.fan, fan) for v in pair]))
-        self.map_counts = {"cells_known": float((cells >= 0).sum()), "cells_obstacle": float((cells == 100).sum()),
+        drop = float(self.profile.clear_fan((0.0,), local, self.clear_max, drops_only=True)[0])
+        self.hints = (drop, [float(v) for v in fan])
+        self.publish_hints()
+        self.map_counts = {"cells_known": float((cells >= 0).sum()), "cells_obstacle": float((cells == 100).sum()), "cells_drop": float((cells == 90).sum()),
                            "cells": float(cells.size)}
+        self.map_counts["drop_ahead_m"] = drop
         self.clear.publish(Float32(data=self.clear_ahead))
         if self.local_map.get_subscription_count() == 0:
             return
@@ -282,6 +297,16 @@ class HeightProfileNode(Node):
         # Row-major with x along a row: the transpose of cells[along x, along y].
         grid.data = array("b", np.ascontiguousarray(cells.T).tobytes())
         self.local_map.publish(grid)
+
+    def publish_hints(self) -> None:
+        if self.hints is None or self.profile.time is None:
+            return
+        drop, fan = self.hints
+        target = self.follower.target(self.profile.time, self.profile.x, self.profile.y, self.profile.yaw) \
+            if self.follower is not None else None
+        distance, bearing = target if target is not None else (math.nan, math.nan)
+        self.drive_hints.publish(Float32MultiArray(
+            data=[drop, float(distance), float(bearing), *[v for pair in zip(self.fan, fan) for v in pair]]))
 
     def on_info(self, msg: CameraInfo) -> None:
         self.intrinsics = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
@@ -304,7 +329,13 @@ class HeightProfileNode(Node):
                                        "arrival time minus 50 ms")
             stamp, age = self.profile.time - 0.05, 0.05
         started = time.perf_counter()
+        images = self.profile.images
         self.refreshed = self.profile.add_depth(stamp, depth, *self.intrinsics, scale=scale)
+        if self.follower is not None and self.profile.images != images:
+            # The points this image put into the map: the target's are among them.
+            self.follower.update(stamp, self.profile._fit_input[0], float(np.mean(self.profile.floor)),
+                                 self.profile.x, self.profile.y, self.profile.yaw)
+            self.publish_hints()
         self.process_ms = 1e3 * (time.perf_counter() - started)
         self.image_age_ms = 1e3 * age
         self.depth_stamps = [t for t in self.depth_stamps if t > stamp - 2.0] + [stamp]
@@ -326,6 +357,10 @@ class HeightProfileNode(Node):
                           odom_yaw_deg=math.degrees(angles[2]), speed_m_s=float(self.profile.speed))
             if math.isfinite(self.clear_ahead):
                 values["clear_ahead_m"] = self.clear_ahead
+            target = self.follower.target(self.profile.time, self.profile.x, self.profile.y, self.profile.yaw) \
+                if self.follower is not None else None
+            if target is not None:
+                values.update(target_range_m=target[0], target_bearing_deg=math.degrees(target[1]))
             values.update(self.map_counts)
         fit = self.profile.last_fit
         if fit is not None:
@@ -342,11 +377,27 @@ class HeightProfileNode(Node):
         self.diagnostics.publish(message)
 
 
+def make_executor():
+    """The executor this node spins on. rclpy's default one rebuilds its wait set on every
+    wake-up, about 1 ms of a Raspberry Pi 4 core each: measured there, a node like this
+    one costs 2 to 7 times less on the events executor (rclpy.experimental, Jazzy 7.1.4
+    on). SANDRO_EXECUTOR=single in the environment takes the default one back; so does an
+    rclpy without it."""
+    if os.environ.get("SANDRO_EXECUTOR", "events") != "single":
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
+
+
 def main() -> None:
     rclpy.init()
     node = HeightProfileNode()
     try:
-        rclpy.spin(node)
+        rclpy.spin(node, executor=make_executor())
     except KeyboardInterrupt:
         pass
     finally:

@@ -70,6 +70,22 @@ height_profile:
       slope: 0.15
       corridor_margin_m: 0.08   # each side of the track, for /clear_ahead
       clear_max_m: 2.0          # /clear_ahead when nothing is in the way
-      # /clear_fan: the same distance along these headings, degrees to the
-      # left of the robot's own. joy_teleop's drive assist steers on it.
+      # /drive_hints carries the same distance along these headings, degrees
+      # to the left of the robot's own, for joy_teleop's drive assist; with the
+      # distance to the nearest drop and the thing to follow.
       fan_deg: [-60.0, -45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0, 60.0]
+      # A drop: an edge whose lower side is this far below the floor under the
+      # wheels (the cliff guard stops for it). void_floor also takes a ray that
+      # goes on below the floor as no floor there: a stair down, a table's edge.
+      drop_m: 0.08
+      void_floor: true
+    follow:
+      # The thing to follow (follow.py): what stands 0.35 m to gate_far_m
+      # ahead of the wheels and within gate_half_m of straight on is taken,
+      # then kept track of as it moves, until unseen for lost_s. Wider than
+      # max_width_m is a wall. joy_teleop drives after it while L1 + R1 are held.
+      enable: true
+      gate_far_m: 1.6
+      gate_half_m: 0.35
+      max_width_m: 0.7
+      lost_s: 1.0

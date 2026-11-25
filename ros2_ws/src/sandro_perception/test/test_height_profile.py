@@ -302,7 +302,7 @@ def test_a_flat_floor_is_free_and_a_plank_low_enough_to_climb_is_no_obstacle():
     robot, profile = Robot([PLANK]), HeightProfile()
     drive(robot, profile, 1.0, speed=0.3, noise=0.002, pitch=lambda t: 0.05 * math.sin(6.0 * t))
     cells, _ = profile.local_map()
-    assert (cells == 0).sum() > 300 and (cells == 100).sum() == 0
+    assert (cells == 0).sum() > 300 and (cells >= 90).sum() == 0
     assert profile.clear_ahead() == 2.0
 
 
@@ -312,7 +312,7 @@ def test_a_box_ahead_is_an_obstacle_at_its_distance_and_not_beside_the_track():
     drive(robot, profile, 1.0, speed=0.2, noise=0.002)
     cells, corner = profile.local_map()
     cell = profile.s.cell_m
-    i, j = np.nonzero(cells == 100)
+    i, j = np.nonzero(cells >= 90)
     x, y = corner[0] + (i + 0.5) * cell, corner[1] + (j + 0.5) * cell
     # The box's outline (it is lower than the camera, which sees its top) and nothing else.
     assert len(x) >= 10 and np.all((x > 1.2 - 2 * cell) & (x < 1.5 + 2 * cell))
@@ -323,7 +323,7 @@ def test_a_box_ahead_is_an_obstacle_at_its_distance_and_not_beside_the_track():
     beside = (1.2, 1.5, 0.30, 0.9, 0.30)
     robot, profile = Robot([beside]), HeightProfile()
     drive(robot, profile, 1.0, speed=0.2, noise=0.002)
-    assert (profile.local_map()[0] == 100).sum() >= 5
+    assert (profile.local_map()[0] >= 90).sum() >= 5
     assert profile.clear_ahead() == 2.0
 
 
@@ -333,6 +333,36 @@ def test_the_edge_of_a_drop_is_an_obstacle():
     robot, profile = Robot([platform]), HeightProfile()
     drive(robot, profile, 1.0, speed=0.1, noise=0.002)
     assert 0.7 < profile.clear_ahead() < 1.0 - robot.x + 0.25
+    # And it is told apart from a box: the cliff guard has its own distance.
+    cells, _ = profile.local_map()
+    assert (cells == 90).sum() >= 10 and (cells == 100).sum() == 0
+    assert profile.clear_fan((0.0,), drops_only=True)[0] == profile.clear_ahead()
+    box = Robot([(1.2, 1.5, -0.3, 0.3, 0.30)])
+    profile = HeightProfile()
+    drive(box, profile, 1.0, speed=0.2, noise=0.002)
+    assert (profile.local_map()[0] == 90).sum() == 0 and profile.clear_ahead() < 1.2
+    assert profile.clear_fan((0.0,), drops_only=True)[0] == 2.0
+
+
+def test_a_table_edge_with_the_floor_far_below_is_a_drop():
+    """The robot on a table 0.8 m high that ends 1 m ahead. The floor below is outside the
+    map's band and, through the edge, beyond the camera's useful range: only the rays that
+    go on below the table's top show that there is no floor. Without void_floor the map
+    has nothing there, and the robot would drive over the edge."""
+    from dataclasses import replace
+    table = (-1.0, 1.0, -2.0, 2.0, 0.80)
+    robot, profile = Robot([table]), HeightProfile()
+    drive(robot, profile, 1.0, speed=0.1, noise=0.002)
+    edge = 1.0 - robot.x
+    assert edge - 0.12 < profile.clear_fan((0.0,), drops_only=True)[0] < edge + 0.12
+    assert profile.clear_ahead() == profile.clear_fan((0.0,), drops_only=True)[0]
+    blind = HeightProfile(replace(profile.s, void_floor=False))
+    drive(Robot([table]), blind, 1.0, speed=0.1, noise=0.002)
+    assert blind.clear_ahead() == 2.0
+    # A flat floor has no void, with a rocking body and noise.
+    flat = HeightProfile()
+    drive(Robot(), flat, 2.0, speed=0.3, noise=0.002, pitch=lambda t: 0.08 * math.sin(6.0 * t))
+    assert (flat.local_map()[0] >= 90).sum() == 0
 
 
 def test_the_fan_finds_the_free_side_of_a_box():

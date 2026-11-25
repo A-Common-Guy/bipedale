@@ -196,6 +196,12 @@ def guide(teleop: dict) -> dict:
                    "the robot's track), avoid (and steers around it). One, two or three rumble "
                    "pulses tell which. Needs the depth camera; also on the Overview's Perception panel."}]
           if t.get("assist_button", -1) >= 0 else []),
+        *([{"group": "Drive", "keys": [dead, _button(t["follow_button"])], "hold": True,
+           "text": "Follow: the robot drives after what the camera tracks (what stood in front of it, a "
+                   f"person's legs) and keeps {t.get('assist', {}).get('follow_distance_m', 0.8):g} m to it; "
+                   "the left stick is ignored meanwhile. Needs the depth camera; the Overview's Perception "
+                   "panel shows the target."}]
+          if t.get("follow_button", -1) >= 0 else []),
         {"group": "Policies", "keys": [dead, _button(t["switch_button"])],
          "text": "Switch to the next policy (" + " → ".join(policies) + "). The robot first "
                  f"settles at {t.get('handover_height_m', 0.17):g} m with zero speed and roll, "

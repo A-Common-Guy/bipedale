@@ -126,6 +126,14 @@ class Settings:
     step_m: float = 0.05
     gap_m: float = 0.6
     slope: float = 0.15
+    # A drop: an edge whose lower side is more than drop_m below the floor under the
+    # wheels. The local map marks it apart from an obstacle (the cliff guard has its own
+    # distance). void_floor: a ray that ends more than the band below the floor shows
+    # there is no floor where it would have met it: a stair down or a table's edge, whose
+    # bottom is outside the map's band or the camera's useful range. Such a cell reads
+    # the band's lower end, known.
+    drop_m: float = 0.08
+    void_floor: bool = True
     corridor_margin_m: float = 0.08
 
 
@@ -310,7 +318,10 @@ class HeightProfile:
             rays = np.stack([(u - cx) / fx, (v - cy) / fy, np.ones_like(u, dtype=float)], -1)
             # Into the body frame once: optical x, y, z -> body, scaled by the depth later.
             self._rays = (shape, (rays @ optical_to_body(s.mount).T).astype(np.float32))
-        good = (depth > s.min_range_m) & (depth < s.max_range_m)
+        # Beyond max_range_m a point is too noisy for the map, but still shows a void.
+        good = depth > s.min_range_m
+        if not s.void_floor:
+            good &= depth < s.max_range_m
         if not good.any():
             return 0
         mount = np.array([s.mount.x_m, s.mount.y_m, s.mount.z_m])
@@ -318,7 +329,18 @@ class HeightProfile:
         reference = float(np.mean(self.floor))
         half = 0.5 * s.cells * s.cell_m - s.cell_m
         centre = origin[:2] + s.window_ahead_m * r_body[:2, 0]
-        keep = ((points[:, 2] > reference + s.band_m[0]) & (points[:, 2] < reference + s.band_m[1])
+        usable = np.ones(len(points), dtype=bool)
+        if s.void_floor:
+            usable = depth[good] < s.max_range_m
+            eye = mount @ r_body.T + origin
+            low = points[:, 2] < reference + s.band_m[0]
+            if low.any() and eye[2] > reference:
+                # Where the ray would have met the floor, at the band's lower end.
+                part = (eye[2] - reference) / (eye[2] - points[low, 2])
+                points[low, :2] = eye[:2] + (points[low, :2] - eye[:2]) * part[:, None]
+                points[low, 2] = reference + s.band_m[0] + 0.01
+                usable = usable | low
+        keep = (usable & (points[:, 2] > reference + s.band_m[0]) & (points[:, 2] < reference + s.band_m[1])
                 & (np.abs(points[:, 0] - centre[0]) < half) & (np.abs(points[:, 1] - centre[1]) < half))
         points = points[keep]
         if not len(points):
@@ -391,7 +413,8 @@ class HeightProfile:
     def local_map(self, t: float | None = None):
         """The map's window around the robot, for driving: (cells, corner). `cells` [n, n]
         is indexed [along x, along y] of the floor frame: -1 unknown, 0 free, 100 obstacle
-        (Settings.step_m); `corner` is the (x, y) of cell [0, 0]'s low corner."""
+        (Settings.step_m), 90 the edge of a drop (Settings.drop_m: an obstacle too, told
+        apart); `corner` is the (x, y) of cell [0, 0]'s low corner."""
         s = self.s
         t = self.time if t is None else t
         n = s.cells
@@ -404,13 +427,15 @@ class HeightProfile:
                  & (t - self.seen[slot] <= s.max_age_s))
         height = self.height[slot]
         obstacle = np.zeros((n, n), dtype=bool)
+        drop = np.zeros((n, n), dtype=bool)
+        deep = float(np.mean(self.floor)) - s.drop_m
         # Each known cell against the known cell before it along x, then along y, when no
         # more than gap_m lies between them (a handful of array operations per axis: this
         # runs on the robot's computer).
         index = np.arange(n)[:, None]
         reach = int(round(s.gap_m / s.cell_m))
         for axis in (0, 1):
-            h, k, hit = (np.moveaxis(v, axis, 0) for v in (height, known, obstacle))
+            h, k, hit, fall = (np.moveaxis(v, axis, 0) for v in (height, known, obstacle, drop))
             before = np.maximum.accumulate(np.where(k, index, -1), axis=0)[:-1]     # for rows 1..n-1
             gap = index[1:] - before
             column = np.broadcast_to(np.arange(n), before.shape)
@@ -418,7 +443,10 @@ class HeightProfile:
                     & (np.abs(h[1:] - h[np.maximum(before, 0), column]) > s.step_m + s.slope * s.cell_m * (gap - 1)))
             hit[1:] |= edge
             hit[before[edge], column[edge]] = True
-        cells = np.where(obstacle, 100, np.where(known, 0, -1)).astype(np.int8)
+            down = edge & (np.minimum(h[1:], h[np.maximum(before, 0), column]) < deep)
+            fall[1:] |= down
+            fall[before[down], column[down]] = True
+        cells = np.where(drop, 90, np.where(obstacle, 100, np.where(known, 0, -1))).astype(np.int8)
         return cells, (float(i[0] * s.cell_m), float(j[0] * s.cell_m))
 
     def clear_ahead(self, local=None, max_m: float = 2.0) -> float:
@@ -429,9 +457,10 @@ class HeightProfile:
         the first 0.35 m."""
         return float(self.clear_fan((0.0,), local, max_m)[0])
 
-    def clear_fan(self, angles_rad, local=None, max_m: float = 2.0) -> np.ndarray:
+    def clear_fan(self, angles_rad, local=None, max_m: float = 2.0, drops_only: bool = False) -> np.ndarray:
         """clear_ahead() along each of several headings, `angles_rad` to the left of the
-        robot's own: what it would have free if it turned that far on the spot first."""
+        robot's own: what it would have free if it turned that far on the spot first.
+        drops_only: the distance to the first edge of a drop, whatever stands before it."""
         s = self.s
         cells, corner = self.local_map() if local is None else local
         half = s.body.half_track_m + s.corridor_margin_m
@@ -446,7 +475,8 @@ class HeightProfile:
         j = np.floor((points[..., 1] - corner[1]) / s.cell_m).astype(np.int64)
         inside = (i >= 0) & (i < s.cells) & (j >= 0) & (j < s.cells)
         blocked = np.zeros(inside.shape, dtype=bool)
-        blocked[inside] = cells[i[inside], j[inside]] == 100
+        found = cells[i[inside], j[inside]]
+        blocked[inside] = (found == 90) if drops_only else (found >= 90)
         rows = blocked.any(2)                                               # [angles, along]
         first = np.argmax(rows, axis=1)
         return np.where(rows.any(1), along[first], float(max_m))

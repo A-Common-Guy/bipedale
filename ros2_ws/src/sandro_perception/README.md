@@ -12,6 +12,7 @@ One node, `height_profile`, publishes:
 | `/odom`, tf `odom` -> `base_link` | wheel odometry with the IMU's attitude, 25 Hz. Needs no camera (`odom:=true`) |
 | `/local_map` | `nav_msgs/OccupancyGrid` in `odom`, 5 Hz: the 2.56 m window of 4 cm cells around the robot, free / obstacle / unknown |
 | `/clear_ahead` | `std_msgs/Float32`, 5 Hz: m the robot can drive straight on before its track meets an obstacle (2.0: nothing in the way) |
+| `/drive_hints` | `std_msgs/Float32MultiArray`, for `joy_teleop`'s drive assist: the distance to the nearest edge of a drop in the track, the range and bearing of the thing to follow (`follow.py`), and the free distance along nine headings |
 
 Nothing here commands the robot, and the control loop keeps its priority:
 depth runs at 424 x 240 and 15 Hz, an image costs about 8 ms on the Pi 4, and
@@ -30,6 +31,18 @@ the 300 Hz topics are sampled at 50 Hz without waking an executor.
   box. A 3 cm plank and a slope are not. The camera cannot see the floor just
   behind an edge it looks down over, so known cells up to `gap_m` apart with
   nothing seen between them are compared too: that is how a drop shows.
+- **Drops.** An edge whose lower side is more than `local_map.drop_m` (8 cm)
+  below the floor under the wheels is marked apart from an obstacle (90 in
+  the grid, 100 an obstacle): the cliff guard stops further from it. A stair
+  down or a table's edge has its bottom outside the map's band, or beyond the
+  camera's useful range: there, every ray that goes on below the floor marks
+  the place where it would have met the floor as having none
+  (`local_map.void_floor`). A pixel with no depth at all says nothing.
+- **Something to follow** (`follow.py`). What stands 0.12-0.45 m above the
+  floor, 0.35-1.6 m ahead and within 0.35 m of straight on, is taken as the
+  target and kept track of as it moves, by where it was a moment ago, until
+  unseen for a second. The camera sees legs, not people: it cannot tell a
+  person from a chair, only that the thing is narrower than a wall.
 - **Limits.** The view is 87 degrees wide and starts 0.35 m ahead of the
   wheels; nothing beside or behind the robot is seen, and what was seen is
   forgotten after `map.max_age_s`. Anything above 0.45 m over the floor is

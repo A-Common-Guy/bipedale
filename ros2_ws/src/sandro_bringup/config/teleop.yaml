@@ -30,8 +30,9 @@ joy_teleop:
     jump_button: 0             # L1 + cross: one hop (policies with a jump input)
     jump_height_m: 0.05        # its wheel clearance
     assist_button: 2           # L1 + square: next drive assist mode (off, slow, avoid)
+    follow_button: 10          # L1 + R1 held: follow what the camera tracks
     # Drive assist (sandro_bringup/assist.py), on sandro_perception's
-    # /clear_fan: needs the camera. slow limits the forward speed so the robot
+    # /drive_hints: needs the camera. slow limits the forward speed so the robot
     # stops stop_m short of an obstacle in its track; avoid also steers to the
     # heading with the most room. An aid, not a safety function: without fresh
     # data the command goes out untouched. mode and the numbers below can be
@@ -44,6 +45,14 @@ joy_teleop:
       decel_m_s2: 0.5          # braking the speed limit allows for
       avoid_within_m: 1.2      # steer only for an obstacle nearer than this
       steer_max_rad_s: 1.0     # the most yaw rate the assist adds
+      # The cliff guard, in every mode: stop cliff_stop_m short of the edge of
+      # a drop (a stair down, a kerb, a table's edge) in the robot's track.
+      cliff: false
+      cliff_stop_m: 0.5
+      # Follow (L1 + R1 held): the distance kept to the thing followed, and the
+      # most forward speed after it.
+      follow_distance_m: 0.8
+      follow_speed_m_s: 0.4
     estop_axes: [4, 5]         # the E-stop chord aborts a switch in progress
     estop_pressed_below: -0.5
     # Policies the switch cycles through, in rumble order (1 pulse, 2 ...).

@@ -89,10 +89,13 @@ function perceptionFast(fast) {
   if (odom !== null || mapView?.odom) {
     mapView?.set({ odom, clear, trail: trail.points, fan: fast.ros?.clear_fan || null,
       steer: assist && assist.mode === "avoid" && assist.steer_rad ? assist.steer_rad : null,
+      drop: fast.ros?.drop_ahead ?? null, target: fast.ros?.follow_target || null,
+      following: !!assist?.following, followDistance: assist?.follow_distance_m ?? null,
+      cliffStop: assist?.cliff ? assist.cliff_stop_m ?? null : null,
       stop: assist && assist.mode !== "off" ? assist.stop_m ?? null : null,
       avoid: assist && assist.mode === "avoid" ? assist.avoid_within_m ?? null : null });
   }
-  assistStatus(assist);
+  assistStatus(assist, fast.ros?.follow_target || null);
   view?.setMap(odom ? mapView?.map : null, odom, clear, ctx.state.info.perception || {});
   const max = ctx.state.info.perception?.clear_max_m ?? 2.0;
   const tile = $("#clear-tile");
@@ -127,10 +130,32 @@ const TUNING = [
     title: "How far from an obstacle the robot stands still, from the wheels' contact line. The slow-down starts further out, the faster the robot drives." },
   { key: "avoid_within_m", label: "Steer from", min: 0.3, max: 2.0, step: 0.05,
     title: "Avoid mode: an obstacle in the track nearer than this makes the robot steer to the freer side. Beyond the camera's 2 m it sees nothing." },
+  { key: "cliff_stop_m", label: "Cliff stop", min: 0.2, max: 1.5, step: 0.05,
+    title: "Cliff guard: how far from the edge of a drop the robot stands still, from the wheels' contact line." },
+  { key: "follow_distance_m", label: "Follow distance", min: 0.5, max: 1.5, step: 0.05,
+    title: "Follow (L1 + R1 held): the distance the robot keeps to what it follows." },
 ];
+let cliffBox = null;
 let tuningInputs = {};
 
-function assistStatus(assist) {
+function assistStatus(assist, target) {
+  if (cliffBox) {
+    cliffBox.disabled = !assist;
+    if (assist && Date.now() > (cliffBox.heldUntil || 0)) cliffBox.checked = !!assist.cliff;
+  }
+  const follow = $("#follow-status");
+  const where = target ? `${num(target[0], 2)} m ahead, ${num(Math.abs((target[1] * 180) / Math.PI), 0)}° ${target[1] >= 0 ? "left" : "right"}` : null;
+  const hold = ctx.state.info.guide?.labels ? "L1 + R1" : "the follow buttons";
+  if (!assist) [follow.textContent, follow.className] = ["", "small muted follow-status"];
+  else if (assist.following) {
+    [follow.textContent, follow.className] = target
+      ? [`Following: target ${where}, keeping ${num(assist.follow_distance_m, 2)} m.`, "small ok follow-status"]
+      : ["Follow held, nothing to follow: the robot stands. Step in front of it, 0.4 to 1.6 m ahead.", "small warn follow-status"];
+  } else {
+    [follow.textContent, follow.className] = [target
+      ? `Follow: something stands ${where}. Hold ${hold} and the robot follows it.`
+      : `Follow: nothing in front to follow. Stand 0.4 to 1.6 m ahead of the robot, then hold ${hold}.`, "small muted follow-status"];
+  }
   for (const [mode, button] of Object.entries(assistButtons)) {
     button.classList.toggle("on", !!assist && assist.mode === mode);
     button.disabled = !assist;
@@ -138,7 +163,9 @@ function assistStatus(assist) {
   for (const { key } of TUNING) {
     const { input, output } = tuningInputs[key] || {};
     if (!input) continue;
-    input.disabled = !assist || assist[key] === undefined || (key === "avoid_within_m" && assist.mode !== "avoid") || assist.mode === "off";
+    input.disabled = !assist || assist[key] === undefined
+      || (key === "avoid_within_m" && assist.mode !== "avoid") || (key === "stop_m" && assist.mode === "off")
+      || (key === "cliff_stop_m" && !assist.cliff);
     // While it is dragged, and until the robot has answered, the slider is the driver's.
     if (assist && assist[key] !== undefined && document.activeElement !== input && Date.now() > (input.heldUntil || 0)) {
       input.value = assist[key];
@@ -148,7 +175,8 @@ function assistStatus(assist) {
   const status = $("#assist-status");
   let text, level = "";
   if (!assist) text = "Gamepad teleop is not running: start the stack with it to use the assist.";
-  else if (assist.mode === "off") text = "Off: the command goes out as the sticks give it.";
+  else if (assist.cliff_limiting) [text, level] = [`Cliff guard: ${assist.limit_m_s === 0 ? "holding the robot" : "slowing down"} before a drop ${assist.drop_m === null ? "" : `${num(assist.drop_m, 2)} m `}ahead.`, "warn"];
+  else if (assist.mode === "off") text = assist.cliff ? "Off, with the cliff guard: only a drop ahead limits the speed." : "Off: the command goes out as the sticks give it.";
   else if (!assist.data) [text, level] = ["No fresh map from the camera: the command goes out untouched.", "warn"];
   else if (assist.limiting && assist.limit_m_s === 0) [text, level] = [assist.steer_rad
     ? `Holding in front of the obstacle, turning ${assist.steer_rad > 0 ? "left" : "right"} to get past it.`
@@ -369,6 +397,13 @@ export function init(context) {
     tuningInputs[key] = { input, output };
     return [h("label", { for: `assist-${key}`, title }, label), input, output];
   }));
+  cliffBox = h("input", { type: "checkbox", disabled: true });
+  cliffBox.addEventListener("change", () => {
+    cliffBox.heldUntil = Date.now() + 1500;
+    ctx.act("assist", { cliff: cliffBox.checked }).catch(() => { cliffBox.heldUntil = 0; });
+  });
+  $("#assist-tuning").insertBefore(h("label", { class: "check", title: "In every mode, Off too: the robot stops Cliff stop short of the edge of a drop in its track (a stair down, a kerb, a table's edge)." },
+    cliffBox, "Cliff guard: stop before a drop"), $("#assist-cliff_stop_m").previousSibling);
   setInterval(pollMap, 400);
   $("#problems-clear").addEventListener("click", () => ctx.act("problems/clear", {}, false));
   ctx.on("fast", onFast);

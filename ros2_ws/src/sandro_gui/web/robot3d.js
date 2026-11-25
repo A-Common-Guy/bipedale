@@ -359,7 +359,8 @@ export class RobotView {
         for (let ix = 0; ix < width; ix++) {
           const c = cells[iy * width + ix];
           if (c === " ") continue;
-          pixels.data.set(c === "#" ? [224, 87, 79, 150] : [70, 177, 123, 60], 4 * ((height - 1 - iy) * width + ix));
+          pixels.data.set(c === "#" ? [224, 87, 79, 150] : c === "v" ? [154, 107, 214, 220] : [70, 177, 123, 60],
+            4 * ((height - 1 - iy) * width + ix));
           if (c === "#" && blocks < 1500) {
             block.makeScale(resolution, resolution, 0.07);
             block.setPosition(map.origin[0] + (ix + 0.5) * resolution, map.origin[1] + (iy + 0.5) * resolution, 0.035);

@@ -6,12 +6,18 @@ Drive (hold L1, the deadman):
                  with a roll command; the others ignore it)
     R3           height back to the active policy's initial height
 
-Drive assist (assist.py; needs the camera, sandro_perception's /clear_fan):
+Drive assist (assist.py; needs the camera, sandro_perception's /drive_hints):
     L1 + square    next mode: off, slow (slow down and stop before an obstacle in
                    the robot's track), avoid (and steer around it). One, two or
                    three rumble pulses tell which. Also the `assist.mode`
                    parameter, which the panel sets; published with what it is
                    doing on /teleop/assist.
+    L1 + R1 held   follow: the robot drives after what the camera tracks (what
+                   stood in front of it) and keeps `assist.follow_distance_m`
+                   to it. The left stick is ignored meanwhile; release R1 to
+                   drive again.
+    `assist.cliff` the cliff guard, in every mode: stop `assist.cliff_stop_m`
+                   short of the edge of a drop. The panel switches it.
 
 Policies:
     L1 + triangle  switch to the next policy in `policies`, softly: the robot
@@ -235,7 +241,9 @@ class JoyTeleop(Node):
         p("led_root", "/sys/class/leds")
         p("assist_button", 2)
         p("assist.mode", "off")
-        p("assist.fan_topic", "/clear_fan")
+        p("assist.hints_topic", "/drive_hints")
+        p("assist.cliff", False)
+        p("follow_button", 10)
         defaults = assist.Settings()
         for field in assist.Settings.__dataclass_fields__:
             p(f"assist.{field}", getattr(defaults, field))
@@ -269,9 +277,11 @@ class JoyTeleop(Node):
         self.assist_mode = g("assist.mode") if g("assist.mode") in assist.MODES else "off"
         self.assist_settings = assist.Settings(**{
             field: float(g(f"assist.{field}")) for field in assist.Settings.__dataclass_fields__})
-        self.assist_state = assist.State(mode=self.assist_mode)
-        self.fan: list | None = None
-        self.fan_time = 0.0
+        self.assist_cliff = bool(g("assist.cliff"))
+        self.follow_button = int(g("follow_button"))
+        self.assist_state = assist.State(mode=self.assist_mode, cliff=self.assist_cliff)
+        self.hints: assist.Hints | None = None
+        self.hints_time = 0.0
         self.assist_sent: tuple = ()
         self.assist_sent_time = 0.0
 
@@ -286,7 +296,7 @@ class JoyTeleop(Node):
         self.feedback_pub = self.create_publisher(JoyFeedback, "/joy/set_feedback", 10)
         self.assist_pub = self.create_publisher(String, "/teleop/assist", latched)
         self.create_subscription(Joy, g("joy_topic"), self._on_joy, 10)
-        self.create_subscription(Float32MultiArray, g("assist.fan_topic"), self._on_fan, 5)
+        self.create_subscription(Float32MultiArray, g("assist.hints_topic"), self._on_hints, 5)
         self.add_on_set_parameters_callback(self._on_parameters)
         # /joint_states runs at the control rate; it is decoded only while a
         # switch waits for still joints.
@@ -343,10 +353,10 @@ class JoyTeleop(Node):
             self.set_assist(assist.MODES[(assist.MODES.index(self.assist_mode) + 1) % len(assist.MODES)])
             self.pulses(assist.MODES.index(self.assist_mode) + 1)
 
-    def _on_fan(self, msg: Float32MultiArray) -> None:
-        fan = assist.fan_pairs(msg.data)
-        if fan is not None:
-            self.fan, self.fan_time = fan, time.monotonic()
+    def _on_hints(self, msg: Float32MultiArray) -> None:
+        hints = assist.hints(msg.data)
+        if hints is not None:
+            self.hints, self.hints_time = hints, time.monotonic()
 
     def _on_parameters(self, parameters) -> SetParametersResult:
         """assist.mode and the assist's settings change while driving; the rest is read at start."""
@@ -356,6 +366,14 @@ class JoyTeleop(Node):
                 if parameter.value not in assist.MODES:
                     return SetParametersResult(successful=False, reason=f"assist.mode is one of {', '.join(assist.MODES)}")
                 self.set_assist(parameter.value)
+            elif name == "assist.cliff":
+                if not isinstance(parameter.value, bool):
+                    return SetParametersResult(successful=False, reason="assist.cliff is true or false")
+                if parameter.value != self.assist_cliff:
+                    self.get_logger().warn(f"cliff guard: {'on' if parameter.value else 'off'}")
+                self.assist_cliff = parameter.value
+                self.assist_state = assist.State(mode=self.assist_mode, cliff=self.assist_cliff)
+                self._tell_assist(time.monotonic(), force=True)
             elif name.startswith("assist.") and name[7:] in assist.Settings.__dataclass_fields__:
                 if not isinstance(parameter.value, (int, float)) or parameter.value < 0.0:
                     return SetParametersResult(successful=False, reason=f"{name} is a number, not negative")
@@ -367,15 +385,20 @@ class JoyTeleop(Node):
         if mode != self.assist_mode:
             self.get_logger().warn(f"drive assist: {mode}")
         self.assist_mode = mode
-        self.assist_state = assist.State(mode=mode)
+        self.assist_state = assist.State(mode=mode, cliff=self.assist_cliff)
         self._tell_assist(time.monotonic(), force=True)
 
     def _tell_assist(self, now: float, force: bool = False) -> None:
         """/teleop/assist: the mode and what it is doing, when that changes and at most 5 times a second."""
         state = self.assist_state
-        fresh = self.fan is not None and now - self.fan_time <= self.assist_settings.timeout_s
+        fresh = self.hints is not None and now - self.hints_time <= self.assist_settings.timeout_s
+        # Where the thing to follow stands is told whether or not the button is held: the
+        # panel shows what the robot would follow.
+        target = self.hints.target if fresh else None
         told = (state.mode, fresh, state.limiting, round(state.limit_m_s, 2) if state.limit_m_s is not None else None,
-                round(state.steer_rad, 2))
+                round(state.steer_rad, 2), state.cliff, state.cliff_limiting, state.following,
+                None if target is None else (round(target[0], 1), round(target[1], 1)),
+                round(self.hints.drop_m, 1) if fresh else None)
         if not force and (told == self.assist_sent or now - self.assist_sent_time < 0.2):
             return
         self.assist_sent, self.assist_sent_time = told, now
@@ -385,7 +408,14 @@ class JoyTeleop(Node):
             "steer_rad": told[4], "yaw_rad_s": round(state.yaw_rad_s, 2),
             # The distances the driver tunes (assist.stop_m, assist.avoid_within_m, assist.decel_m_s2).
             "stop_m": self.assist_settings.stop_m, "avoid_within_m": self.assist_settings.avoid_within_m,
-            "decel_m_s2": self.assist_settings.decel_m_s2})))
+            "decel_m_s2": self.assist_settings.decel_m_s2,
+            # The cliff guard and follow.
+            "cliff": state.cliff, "cliff_limiting": state.cliff_limiting,
+            "drop_m": None if not fresh or self.hints.drop_m >= self.assist_settings.clear_max_m - 1e-3
+            else round(self.hints.drop_m, 2),
+            "cliff_stop_m": self.assist_settings.cliff_stop_m,
+            "following": state.following, "follow_distance_m": self.assist_settings.follow_distance_m,
+            "target": None if target is None else [round(target[0], 2), round(target[1], 2)]})))
 
     def _on_joints(self, msg: JointState) -> None:
         for i, name in enumerate(msg.name):
@@ -646,8 +676,8 @@ class JoyTeleop(Node):
                 self.publish(0.0, 0.0, 0.0, 0.0)
                 self.publishing = False
             self.recentre = False
-            if self.assist_state.limiting or self.assist_state.steer_rad:
-                self.assist_state = assist.State(mode=self.assist_mode)
+            if self.assist_state.limiting or self.assist_state.steer_rad or self.assist_state.following:
+                self.assist_state = assist.State(mode=self.assist_mode, cliff=self.assist_cliff)
             self._tell_assist(now)
             return
         limits = self.limits_of(self.active)
@@ -667,8 +697,9 @@ class JoyTeleop(Node):
         # with a jump input (twist.linear.y; the others ignore it). One hop per press.
         jump = self.jump_height if pressed(self.joy.buttons, self.jump_button) else 0.0
         forward, yaw, self.assist_state = assist.apply(
-            self.assist_mode, forward, yaw, self.fan, now - self.fan_time if self.fan is not None else None,
-            limits.yaw_rad_s, self.assist_state, self.assist_settings)
+            self.assist_mode, forward, yaw, self.hints, now - self.hints_time if self.hints is not None else None,
+            limits.yaw_rad_s, self.assist_state, self.assist_settings, cliff=self.assist_cliff,
+            follow=pressed(self.joy.buttons, self.follow_button))
         self._tell_assist(now)
         self.publish(forward, yaw, height_rate, roll, jump)
         self.publishing = True
@@ -714,11 +745,27 @@ class JoyTeleop(Node):
                 JoyFeedback(type=JoyFeedback.TYPE_RUMBLE, id=0, intensity=intensity))
 
 
+def make_executor():
+    """The executor this node spins on. rclpy's default one rebuilds its wait set on every
+    wake-up, about 1 ms of a Raspberry Pi 4 core each: measured there, a node like this
+    one costs 2 to 7 times less on the events executor (rclpy.experimental, Jazzy 7.1.4
+    on). SANDRO_EXECUTOR=single in the environment takes the default one back; so does an
+    rclpy without it."""
+    if os.environ.get("SANDRO_EXECUTOR", "events") != "single":
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
+
+
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = JoyTeleop()
     try:
-        rclpy.spin(node)
+        rclpy.spin(node, executor=make_executor())
     except KeyboardInterrupt:
         pass
     finally:

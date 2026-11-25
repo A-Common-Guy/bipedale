@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import threading
 import time
 
@@ -56,7 +57,24 @@ ROS_LEVELS = {10: 10, 20: 20, 30: 30, 40: 40, 50: 50}
 HIDDEN_NODES = ("_ros2cli", "sandro_gui", "launch_ros", "transform_listener_impl")
 HEALTH_TYPE = "control_msgs/msg/DynamicJointState"
 # An OccupancyGrid's cells (-1 unknown, 0 free, 100 occupied) as the characters the page reads.
-MAP_CELLS = bytes(0x20 if v == 255 else 0x23 if 50 <= v <= 100 else 0x2E for v in range(256))
+# 90 is sandro_perception's edge of a drop.
+MAP_CELLS = bytes(0x20 if v == 255 else 0x76 if v == 90 else 0x23 if 50 <= v <= 100 else 0x2E for v in range(256))
+
+
+def make_executor():
+    """The executor this node spins on. rclpy's default one rebuilds its wait set on every
+    wake-up, about 1 ms of a Raspberry Pi 4 core each: measured there, a node like this
+    one costs 2 to 7 times less on the events executor (rclpy.experimental, Jazzy 7.1.4
+    on). SANDRO_EXECUTOR=single in the environment takes the default one back; so does an
+    rclpy without it."""
+    if os.environ.get("SANDRO_EXECUTOR", "events") != "single":
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
 
 
 def parameter_to_python(value: ParameterValue):
@@ -206,10 +224,11 @@ class RosBridge:
         self.node.create_timer(1.0, self._poll_manager, callback_group=self.group)
         self.node.create_timer(2.0, self._poll_graph, callback_group=self.group)
         self._last_rates = time.monotonic()
-        # Single-threaded on purpose: every callback is short and service calls
-        # are made from the HTTP threads; the multi-threaded executor spun a
-        # whole Pi core while callbacks were in flight.
-        self.executor = SingleThreadedExecutor()
+        # One thread on purpose: every callback is short and service calls are
+        # made from the HTTP threads; the multi-threaded executor spun a whole
+        # Pi core while callbacks were in flight. The events executor ignores
+        # callback groups: everything here runs serially on it anyway.
+        self.executor = make_executor()
         self.executor.add_node(self.node)
         self._thread = threading.Thread(target=self._spin, name="ros", daemon=True)
         self._thread.start()
@@ -279,13 +298,17 @@ class RosBridge:
         if isinstance(assist, dict):
             self.assist = assist
 
-    def clear_fan(self) -> list | None:
-        """/clear_fan: [rad to the left of the heading, m free] along several headings."""
-        message, _ = self._latest("/clear_fan", Float32MultiArray, 1.0)
-        if message is None or len(message.data) % 2:
-            return None
+    def drive_hints(self) -> dict:
+        """/drive_hints (sandro_perception, for joy_teleop's assist): the free distance along
+        several headings as [rad to the left, m] pairs, the distance to the nearest drop in
+        the track, and the [range m, bearing rad] of the thing to follow."""
+        message, _ = self._latest("/drive_hints", Float32MultiArray, 1.0)
+        if message is None or len(message.data) < 5 or len(message.data) % 2 == 0:
+            return {"clear_fan": None, "drop_ahead": None, "follow_target": None}
         values = [float(v) for v in message.data]
-        return [[a, d] for a, d in zip(values[0::2], values[1::2])]
+        target = values[1:3] if math.isfinite(values[1]) and math.isfinite(values[2]) else None
+        return {"clear_fan": [[a, d] for a, d in zip(values[3::2], values[4::2])],
+                "drop_ahead": values[0] if math.isfinite(values[0]) else None, "follow_target": target}
 
     @staticmethod
     def _on_raw(stream: _Topic, raw: bytes) -> None:
@@ -355,7 +378,8 @@ class RosBridge:
 
     def local_map(self) -> dict | None:
         """/local_map for the page's map view: the cells as text, a row per y from the
-        origin up, a character per x: ' ' not seen, '.' free, '#' obstacle. The browser
+        origin up, a character per x: ' ' not seen, '.' free, '#' obstacle, 'v' the edge of a
+        drop. The browser
         asks for it a few times a second while the map is on screen (GET /api/map)."""
         message, age = self._latest("/local_map", OccupancyGrid, 3.0)
         if message is None:
@@ -513,7 +537,7 @@ class RosBridge:
                 "imu_sensor_age_s": dynamic.get("imu", {}).get("age") if imu else None,
                 "joy": joy, "joy_age_s": joy_age if joy else None, "rates": rates,
                 "odom": self.odometry(), "clear_ahead": self.clear_ahead(),
-                "clear_fan": self.clear_fan(), "assist": self.assist,
+                **self.drive_hints(), "assist": self.assist,
                 "cmd_vel": command}
 
     def slow(self) -> dict:

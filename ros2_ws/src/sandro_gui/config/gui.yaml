@@ -85,7 +85,7 @@ topics:
   # when the Overview's map is on screen.
   - {name: /odom, type: nav_msgs/msg/Odometry, expect_hz: 25, while: camera}
   - {name: /clear_ahead, type: std_msgs/msg/Float32, expect_hz: 5, while: camera}
-  - {name: /clear_fan, type: std_msgs/msg/Float32MultiArray, expect_hz: 5, while: camera}
+  - {name: /drive_hints, type: std_msgs/msg/Float32MultiArray, expect_hz: 5, while: camera}
   - {name: /local_map, type: nav_msgs/msg/OccupancyGrid, expect_hz: 5, while: camera}
 # What the Overview's map view draws beside the topics above: the robot's
 # track, the corridor /clear_ahead looks along (sandro_perception's

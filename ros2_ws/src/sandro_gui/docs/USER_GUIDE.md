@@ -63,6 +63,7 @@ every policy.
 | L1 + R3 | Height back to the running policy's initial height. |
 | L1 + Cross | One hop, about 5 cm of wheel clearance, standing or driving. Only policies with a hop input (rl_agile_step) use it. |
 | L1 + Square | Next drive assist mode: off, slow (slows down and stops before an obstacle in the robot's track), avoid (and steers around it). One, two or three rumble pulses tell which. Needs the depth camera; also on the Overview's Perception panel. |
+| hold L1 + R1 | Follow: the robot drives after what the camera tracks (what stood in front of it, a person's legs) and keeps 0.8 m to it; the left stick is ignored meanwhile. Needs the depth camera; the Overview's Perception panel shows the target. |
 | L1 + Triangle | Switch to the next policy (rl_flat_level → rl_agile_terrain → rl_flat_level_fast → rl_agile_terrain_v3 → rl_agile_terrain_v5 → rl_agile_terrain_v6 → rl_agile_step). The robot first settles at 0.17 m with zero speed and roll, then the incoming policy takes over in one control cycle. Releasing L1 or the E-stop aborts the switch (gives up after 8 s). |
 | Circle | Rumble the running policy's number: one pulse for the first, two for the second. One long rumble means a switch was refused or aborted. |
 | L2 + R2 | Software E-stop: squeeze both triggers past 75%. Deactivates every controller (all torques to zero) and sends the CAN E-stop to the drives. It is not a substitute for the power cut-off. |
@@ -215,6 +216,28 @@ The Overview's **Perception** panel shows all of it from above:
 - The readings: position and heading in the odometry's frame, speed, and the
   camera's rate and timing. On a flat floor, floor pitch, roll and offset are
   the mount's error and should be near zero.
+
+**Drive assist**, in the same panel, is what `joy_teleop` does to the command
+of the gamepad or the Drive page's sticks for what the camera has seen:
+
+- **Off / Slow down / Avoid** (also L1 + square). Slow down limits the forward
+  speed so the robot stops **Stop distance** short of an obstacle in its
+  track; Avoid also steers to the freer side while you push forward, for an
+  obstacle nearer than **Steer from**.
+- **Cliff guard**, a switch of its own that works in every mode: the robot
+  stops **Cliff stop** short of the edge of a drop, a stair down, a kerb or a
+  table's edge. Drops are violet on the map.
+- **Follow**: hold L1 + R1 and the robot drives after what the camera tracks,
+  keeping **Follow distance** to it. The camera sees legs, not people: it
+  takes whatever stands 0.35 to 1.6 m straight ahead of the robot when
+  nothing is tracked, so step in front of it first. The map shows the target
+  as a ring, whether or not the buttons are held. Released, or with the
+  target lost for a second, the robot stands.
+
+The sliders act at once and last until the stack is restarted; the values it
+starts with are in `teleop.yaml`. All of it is an aid, not a safety function:
+with no fresh data from the camera the command goes out untouched, and the
+camera sees nothing behind or beside the robot or nearer than 0.35 m.
 
 The 3D view at the top lays the same map on the floor under the robot, with a
 block on every obstacle cell; **Map** above it hides it.
