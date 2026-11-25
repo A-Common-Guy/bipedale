@@ -888,3 +888,26 @@ def test_the_demo_has_an_odometry_and_a_map_of_what_its_camera_sees():
     j = int((y - local["origin"][1]) / local["resolution"])
     assert local["cells"][j * local["width"] + i] == "."
     assert 0.0 < ros._clear_ahead() <= 2.0
+
+
+def test_the_assist_action_sets_the_mode_and_the_distances_within_their_range():
+    from sandro_gui.panel import Panel
+
+    class Ros:
+        def __init__(self):
+            self.set = []
+
+        def set_parameter(self, node, name, value):
+            self.set.append((node, name, value))
+            return True, ""
+
+    panel = Panel.__new__(Panel)
+    panel.ros = Ros()
+    answer = panel.assist({"mode": "avoid", "stop_m": 0.45, "avoid_within_m": "1.5"})
+    assert panel.ros.set == [("/joy_teleop", "assist.mode", "avoid"), ("/joy_teleop", "assist.stop_m", 0.45),
+                             ("/joy_teleop", "assist.avoid_within_m", 1.5)]
+    assert answer["stop_m"] == 0.45 and "stop_m 0.45" in answer["message"]
+    for body in ({"mode": "fast"}, {"stop_m": 0.05}, {"avoid_within_m": 3.0}, {"stop_m": "near"}, {}):
+        with pytest.raises(ValueError):
+            panel.assist(body)
+    assert len(panel.ros.set) == 3

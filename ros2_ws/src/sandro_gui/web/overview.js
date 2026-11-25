@@ -88,7 +88,9 @@ function perceptionFast(fast) {
   const assist = fast.ros?.assist || null;
   if (odom !== null || mapView?.odom) {
     mapView?.set({ odom, clear, trail: trail.points, fan: fast.ros?.clear_fan || null,
-      steer: assist && assist.mode === "avoid" && assist.steer_rad ? assist.steer_rad : null });
+      steer: assist && assist.mode === "avoid" && assist.steer_rad ? assist.steer_rad : null,
+      stop: assist && assist.mode !== "off" ? assist.stop_m ?? null : null,
+      avoid: assist && assist.mode === "avoid" ? assist.avoid_within_m ?? null : null });
   }
   assistStatus(assist);
   view?.setMap(odom ? mapView?.map : null, odom, clear, ctx.state.info.perception || {});
@@ -119,11 +121,29 @@ function perceptionFast(fast) {
 // what it is doing to the command right now.
 const ASSIST = { off: "Off", slow: "Slow down", avoid: "Avoid" };
 let assistButtons = {};
+// The distances the driver tunes: where the robot stands still, and from where it steers.
+const TUNING = [
+  { key: "stop_m", label: "Stop distance", min: 0.15, max: 1.5, step: 0.05,
+    title: "How far from an obstacle the robot stands still, from the wheels' contact line. The slow-down starts further out, the faster the robot drives." },
+  { key: "avoid_within_m", label: "Steer from", min: 0.3, max: 2.0, step: 0.05,
+    title: "Avoid mode: an obstacle in the track nearer than this makes the robot steer to the freer side. Beyond the camera's 2 m it sees nothing." },
+];
+let tuningInputs = {};
 
 function assistStatus(assist) {
   for (const [mode, button] of Object.entries(assistButtons)) {
     button.classList.toggle("on", !!assist && assist.mode === mode);
     button.disabled = !assist;
+  }
+  for (const { key } of TUNING) {
+    const { input, output } = tuningInputs[key] || {};
+    if (!input) continue;
+    input.disabled = !assist || assist[key] === undefined || (key === "avoid_within_m" && assist.mode !== "avoid") || assist.mode === "off";
+    // While it is dragged, and until the robot has answered, the slider is the driver's.
+    if (assist && assist[key] !== undefined && document.activeElement !== input && Date.now() > (input.heldUntil || 0)) {
+      input.value = assist[key];
+    }
+    output.textContent = `${Number(input.value).toFixed(2)} m`;
   }
   const status = $("#assist-status");
   let text, level = "";
@@ -336,6 +356,19 @@ export function init(context) {
     return [mode, button];
   }));
   replace($("#assist-modes"), Object.values(assistButtons));
+  tuningInputs = {};
+  replace($("#assist-tuning"), TUNING.flatMap(({ key, label, min, max, step, title }) => {
+    const input = h("input", { type: "range", min, max, step, value: min, disabled: true, id: `assist-${key}`, title });
+    const output = h("output", {}, "—");
+    input.addEventListener("input", () => { output.textContent = `${Number(input.value).toFixed(2)} m`; });
+    input.addEventListener("change", () => {
+      input.heldUntil = Date.now() + 1500;
+      input.blur();
+      ctx.act("assist", { [key]: Number(input.value) }).catch(() => { input.heldUntil = 0; });
+    });
+    tuningInputs[key] = { input, output };
+    return [h("label", { for: `assist-${key}`, title }, label), input, output];
+  }));
   setInterval(pollMap, 400);
   $("#problems-clear").addEventListener("click", () => ctx.act("problems/clear", {}, false));
   ctx.on("fast", onFast);

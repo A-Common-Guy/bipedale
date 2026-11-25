@@ -236,7 +236,8 @@ class DemoRos:
         self.params = {f"/{name}": _flatten(section["ros__parameters"])
                        for name, section in config.items() if name != "controller_manager"}
         self.params["/joy_teleop"] = {"speed_fraction": 1.0, "deadman_button": 9,
-                                      "handover_height_m": 0.17, "assist.mode": "off"}
+                                      "handover_height_m": 0.17, "assist.mode": "off", "assist.stop_m": 0.3,
+                                      "assist.avoid_within_m": 1.2, "assist.decel_m_s2": 0.5}
         self.baseline = {node: dict(values) for node, values in self.params.items()}
         self._joy: tuple[float, dict] | None = None
 
@@ -319,15 +320,17 @@ class DemoRos:
 
     def _assist(self, fan: list) -> dict:
         """What joy_teleop would report for the demo's fan with the stick held forward."""
+        tuning = {k[7:]: v for k, v in self.params["/joy_teleop"].items() if k.startswith("assist.") and k != "assist.mode"}
         mode = self.params["/joy_teleop"]["assist.mode"]
         clear = self._clear()
-        limit = None if clear >= 2.0 or mode == "off" else round(math.sqrt(max(0.0, clear - 0.3)), 2)
+        limit = None if clear >= 2.0 or mode == "off" else round(
+            math.sqrt(2 * tuning["decel_m_s2"] * max(0.0, clear - tuning["stop_m"])), 2)
         steer = 0.0
-        if mode == "avoid" and clear < 1.2:
+        if mode == "avoid" and clear < tuning["avoid_within_m"]:
             angle, room = max(fan, key=lambda pair: pair[1] - 0.5 * abs(pair[0]))
             steer = round(angle, 2) if room - 0.5 * abs(angle) > clear + 0.25 else 0.0
         return {"mode": mode, "data": True, "limiting": limit is not None and limit < 0.5, "limit_m_s": limit,
-                "clear_m": round(clear, 2), "steer_rad": steer, "yaw_rad_s": round(max(-1.0, min(1.0, 2 * steer)), 2)}
+                "clear_m": round(clear, 2), "steer_rad": steer, "yaw_rad_s": round(max(-1.0, min(1.0, 2 * steer)), 2), **tuning}
 
     def fast(self) -> dict:
         if not self.robot.running:

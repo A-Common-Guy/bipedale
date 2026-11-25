@@ -35,7 +35,9 @@ joy_teleop:
     # stops stop_m short of an obstacle in its track; avoid also steers to the
     # heading with the most room. An aid, not a safety function: without fresh
     # data the command goes out untouched. mode and the numbers below can be
-    # changed while driving (the panel's Perception panel sets the mode).
+    # changed while driving: the panel's Perception panel sets the mode, stop_m
+    # and avoid_within_m, until the stack is restarted; keep a value by writing
+    # it here.
     assist:
       mode: "off"              # off, slow or avoid
       stop_m: 0.30             # stand still this far from an obstacle (from the wheels)

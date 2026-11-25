@@ -360,6 +360,7 @@ class JoyTeleop(Node):
                 if not isinstance(parameter.value, (int, float)) or parameter.value < 0.0:
                     return SetParametersResult(successful=False, reason=f"{name} is a number, not negative")
                 setattr(self.assist_settings, name[7:], float(parameter.value))
+                self._tell_assist(time.monotonic(), force=True)
         return SetParametersResult(successful=True)
 
     def set_assist(self, mode: str) -> None:
@@ -381,7 +382,10 @@ class JoyTeleop(Node):
         self.assist_pub.publish(String(data=json.dumps({
             "mode": state.mode, "data": fresh, "limiting": state.limiting, "limit_m_s": told[3],
             "clear_m": None if state.clear_m is None else round(state.clear_m, 2),
-            "steer_rad": told[4], "yaw_rad_s": round(state.yaw_rad_s, 2)})))
+            "steer_rad": told[4], "yaw_rad_s": round(state.yaw_rad_s, 2),
+            # The distances the driver tunes (assist.stop_m, assist.avoid_within_m, assist.decel_m_s2).
+            "stop_m": self.assist_settings.stop_m, "avoid_within_m": self.assist_settings.avoid_within_m,
+            "decel_m_s2": self.assist_settings.decel_m_s2})))
 
     def _on_joints(self, msg: JointState) -> None:
         for i, name in enumerate(msg.name):

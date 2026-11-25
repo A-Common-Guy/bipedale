@@ -29,6 +29,8 @@ export class MapView {
     this.trail = [];          // [[x, y], ...] in the odometry's frame
     this.fan = null;          // [[rad to the left, m free], ...] (/clear_fan)
     this.steer = null;        // rad: the heading the drive assist steers to
+    this.stop = null;         // m: where the drive assist holds the robot, when it is on
+    this.avoid = null;        // m: from where it steers, in avoid mode
     this.cells = document.createElement("canvas");
     this.cellsOf = null;
     new ResizeObserver(() => this.draw()).observe(canvas);
@@ -202,6 +204,21 @@ export class MapView {
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(`${this.clear.toFixed(2)} m`, tx + 8, ty);
+      }
+    }
+    // The drive assist's distances across the track: where an obstacle holds the robot
+    // (solid) and from where one makes it steer (dotted).
+    {
+      const reach = g.half_track_m + g.corridor_margin_m;
+      for (const [distance, colour, dash] of [[this.stop, COLOURS.error, []], [this.avoid, COLOURS.info, [2, 4]]]) {
+        if (distance === null || distance === undefined) continue;
+        line([body(distance, reach + 0.05), body(distance, -reach - 0.05)]);
+        ctx.strokeStyle = colour;
+        ctx.setLineDash(dash);
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
       }
     }
     // The free distance along the other headings (/clear_fan): a ray each, with a dot
