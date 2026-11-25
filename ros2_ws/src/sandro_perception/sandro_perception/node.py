@@ -7,7 +7,12 @@ Publishes, all from height_profile.py's one estimate:
     wheel odometry with the IMU's attitude. Needs no camera.
   - `/local_map` (nav_msgs/OccupancyGrid, in `odom`) and `/clear_ahead` (std_msgs/Float32, m
     of free straight driving) at `local_map.publish_hz`: the obstacles the camera has seen.
-  - `~/diagnostics` twice a second.
+  - `/clear_fan` (std_msgs/Float32MultiArray) with them: the same free distance along
+    several headings, as pairs (rad to the left of the robot's heading, m). joy_teleop's
+    drive assist slows down and steers on it.
+  - `~/diagnostics` twice a second, with where this node's time goes (`load_*_pct` of one
+    core per part, `cpu_pct` of the whole process, `tick_hz` and `tick_gap_ms` of its
+    50 Hz state timer).
 
 `~/depth_preview` carries every few images at a quarter of the resolution (`preview.hz`,
 `preview.stride`; 16UC1 millimetres, stamped as the image was used, the intrinsics of the
@@ -40,7 +45,7 @@ from rclpy.node import Node
 from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
-from std_msgs.msg import Float32
+from std_msgs.msg import Float32, Float32MultiArray
 from tf2_ros import TransformBroadcaster
 
 from .height_profile import HeightProfile, Mount, Settings
@@ -88,6 +93,36 @@ def preview_image(depth, scale: float, intrinsics, stride: int, stamp: float) ->
     return msg
 
 
+class Load:
+    """Where the node's time goes: per part, the time spent since the last report."""
+
+    def __init__(self) -> None:
+        self.spent: dict[str, float] = {}
+        self.since, self.cpu = time.perf_counter(), time.process_time()
+        self.ticks, self.last_tick, self.gap = 0, None, 0.0
+
+    def add(self, part: str, started: float) -> None:
+        self.spent[part] = self.spent.get(part, 0.0) + time.perf_counter() - started
+
+    def tick(self) -> None:
+        now = time.perf_counter()
+        if self.last_tick is not None:
+            self.gap = max(self.gap, now - self.last_tick)
+        self.last_tick, self.ticks = now, self.ticks + 1
+
+    def report(self) -> dict:
+        now, cpu = time.perf_counter(), time.process_time()
+        elapsed = max(now - self.since, 1e-6)
+        values = {f"load_{part}_pct": 100.0 * spent / elapsed for part, spent in self.spent.items()}
+        # Every thread of the process, the middleware's included: what is not in the parts
+        # above is receiving and decoding messages.
+        values.update(cpu_pct=100.0 * (cpu - self.cpu) / elapsed, tick_hz=self.ticks / elapsed,
+                      tick_gap_ms=1e3 * self.gap)
+        self.spent = dict.fromkeys(self.spent, 0.0)
+        self.since, self.cpu, self.ticks, self.gap = now, cpu, 0, 0.0
+        return values
+
+
 class HeightProfileNode(Node):
     def __init__(self) -> None:
         super().__init__("height_profile")
@@ -110,6 +145,11 @@ class HeightProfileNode(Node):
         self.odom_frame, self.base_frame = p("odom.frame", "odom"), p("odom.base_frame", "base_link")
         self.base_in_imu = tuple(p("odom.base_in_imu_m", [0.027, 0.0, -0.070]))
         self.clear_max = p("local_map.clear_max_m", 2.0)
+        self.fan = [math.radians(v) for v in p("local_map.fan_deg", [-60.0, -45.0, -30.0, -15.0, 0.0,
+                                                                     15.0, 30.0, 45.0, 60.0])]
+        if 0.0 not in self.fan:
+            self.fan.append(0.0)
+        self.load = Load()
         self.clear_ahead = float("nan")
         self.map_counts: dict = {}
         # The IMU's roll when the body is level, as tasks.roll.imu_offset_rad of the controllers.
@@ -146,6 +186,7 @@ class HeightProfileNode(Node):
         self.tf = TransformBroadcaster(self) if p("odom.publish_tf", True) else None
         self.local_map = self.create_publisher(OccupancyGrid, p("topics.local_map", "/local_map"), 1)
         self.clear = self.create_publisher(Float32, p("topics.clear_ahead", "/clear_ahead"), 5)
+        self.clear_fan = self.create_publisher(Float32MultiArray, p("topics.clear_fan", "/clear_fan"), 5)
         self.tick = 0
         self.create_timer(1.0 / STATE_HZ, self.on_timer)
         self.create_timer(0.5, self.on_diagnostics)
@@ -167,6 +208,8 @@ class HeightProfileNode(Node):
         return self.latest[name]
 
     def on_timer(self) -> None:
+        started = time.perf_counter()
+        self.load.tick()
         joints, imu = self.take_latest("joints"), self.take_latest("imu")
         if joints is None or imu is None:
             return
@@ -186,10 +229,15 @@ class HeightProfileNode(Node):
             (joints.velocity[index["right_wheel"]], joints.velocity[index["left_wheel"]]),
             attitude, imu.angular_velocity.y, imu.angular_velocity.z)
         self.tick += 1
+        self.load.add("state", started)
         if self.odom_every and self.tick % self.odom_every == 0:
+            started = time.perf_counter()
             self.publish_odometry(joints.header.stamp, imu.angular_velocity)
+            self.load.add("odom", started)
         if self.map_every and self.tick % self.map_every == 0:
+            started = time.perf_counter()
             self.publish_local_map(joints.header.stamp)
+            self.load.add("map", started)
 
     def publish_odometry(self, stamp, rates) -> None:
         position, angles = self.profile.pose(self.base_in_imu)
@@ -214,7 +262,10 @@ class HeightProfileNode(Node):
     def publish_local_map(self, stamp) -> None:
         local = self.profile.local_map()
         cells, corner = local
-        self.clear_ahead = self.profile.clear_ahead(local, self.clear_max)
+        fan = self.profile.clear_fan(self.fan, local, self.clear_max)
+        self.clear_ahead = float(fan[self.fan.index(0.0)])
+        self.clear_fan.publish(Float32MultiArray(
+            data=[float(v) for pair in zip(self.fan, fan) for v in pair]))
         self.map_counts = {"cells_known": float((cells >= 0).sum()), "cells_obstacle": float((cells == 100).sum()),
                            "cells": float(cells.size)}
         self.clear.publish(Float32(data=self.clear_ahead))
@@ -238,6 +289,7 @@ class HeightProfileNode(Node):
     def on_depth(self, msg: Image) -> None:
         if self.intrinsics is None or self.profile.time is None:
             return
+        entered = time.perf_counter()
         depth, scale = depth_image(msg)
         if depth is None:
             self.get_logger().error(f"depth encoding {msg.encoding} is not 16UC1 or 32FC1", once=True)
@@ -259,6 +311,7 @@ class HeightProfileNode(Node):
         if stamp >= self.preview_next:
             self.preview_next = stamp + self.preview_period
             self.preview.publish(preview_image(depth, scale, self.intrinsics, self.preview_stride, stamp))
+        self.load.add("depth", entered)
 
     def on_diagnostics(self) -> None:
         status = DiagnosticStatus(name="height_profile", hardware_id="d435")
@@ -266,6 +319,7 @@ class HeightProfileNode(Node):
                   "depth_hz": max(len(self.depth_stamps) - 1, 0) / 2.0,
                   "image_age_ms": self.image_age_ms, "process_ms": self.process_ms,
                   "cells_refreshed": float(self.refreshed)}
+        values.update(self.load.report())
         if self.profile.time is not None:
             position, angles = self.profile.pose(self.base_in_imu)
             values.update(odom_x_m=float(position[0]), odom_y_m=float(position[1]),

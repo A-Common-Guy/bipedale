@@ -62,6 +62,7 @@ every policy.
 | L1 + right stick left/right | Body roll, stick right puts the right side down. Only policies with a roll command (rl_agile_terrain) use it. |
 | L1 + R3 | Height back to the running policy's initial height. |
 | L1 + Cross | One hop, about 5 cm of wheel clearance, standing or driving. Only policies with a hop input (rl_agile_step) use it. |
+| L1 + Square | Next drive assist mode: off, slow (slows down and stops before an obstacle in the robot's track), avoid (and steers around it). One, two or three rumble pulses tell which. Needs the depth camera; also on the Overview's Perception panel. |
 | L1 + Triangle | Switch to the next policy (rl_flat_level → rl_agile_terrain → rl_flat_level_fast → rl_agile_terrain_v3 → rl_agile_terrain_v5 → rl_agile_terrain_v6 → rl_agile_step). The robot first settles at 0.17 m with zero speed and roll, then the incoming policy takes over in one control cycle. Releasing L1 or the E-stop aborts the switch (gives up after 8 s). |
 | Circle | Rumble the running policy's number: one pulse for the first, two for the second. One long rumble means a switch was refused or aborted. |
 | L2 + R2 | Software E-stop: squeeze both triggers past 75%. Deactivates every controller (all torques to zero) and sends the CAN E-stop to the drives. It is not a substitute for the power cut-off. |

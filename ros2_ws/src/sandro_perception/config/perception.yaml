@@ -70,3 +70,6 @@ height_profile:
       slope: 0.15
       corridor_margin_m: 0.08   # each side of the track, for /clear_ahead
       clear_max_m: 2.0          # /clear_ahead when nothing is in the way
+      # /clear_fan: the same distance along these headings, degrees to the
+      # left of the robot's own. joy_teleop's drive assist steers on it.
+      fan_deg: [-60.0, -45.0, -30.0, -15.0, 0.0, 15.0, 30.0, 45.0, 60.0]

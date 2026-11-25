@@ -333,3 +333,15 @@ def test_the_edge_of_a_drop_is_an_obstacle():
     robot, profile = Robot([platform]), HeightProfile()
     drive(robot, profile, 1.0, speed=0.1, noise=0.002)
     assert 0.7 < profile.clear_ahead() < 1.0 - robot.x + 0.25
+
+
+def test_the_fan_finds_the_free_side_of_a_box():
+    """A box ahead and to the right: straight on is blocked at its distance, a turn to the
+    right no better, a turn to the left free."""
+    box = (1.0, 1.3, -0.5, 0.1, 0.30)
+    robot, profile = Robot([box]), HeightProfile()
+    drive(robot, profile, 1.0, speed=0.1, noise=0.002)
+    angles = np.radians([-30.0, 0.0, 30.0])
+    right, ahead, left = profile.clear_fan(angles)
+    assert ahead == profile.clear_ahead() and abs(ahead - (1.0 - robot.x)) < 0.08
+    assert right < 1.3 and left == 2.0

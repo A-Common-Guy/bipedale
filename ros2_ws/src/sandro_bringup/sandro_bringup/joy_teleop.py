@@ -6,6 +6,13 @@ Drive (hold L1, the deadman):
                  with a roll command; the others ignore it)
     R3           height back to the active policy's initial height
 
+Drive assist (assist.py; needs the camera, sandro_perception's /clear_fan):
+    L1 + square    next mode: off, slow (slow down and stop before an obstacle in
+                   the robot's track), avoid (and steer around it). One, two or
+                   three rumble pulses tell which. Also the `assist.mode`
+                   parameter, which the panel sets; published with what it is
+                   doing on /teleop/assist.
+
 Policies:
     L1 + triangle  switch to the next policy in `policies`, softly: the robot
                    is brought to a standstill at the handover height with zero
@@ -36,6 +43,7 @@ its parameters, so full deflection means the same on every policy.
 from __future__ import annotations
 
 import glob
+import json
 import os
 import time
 from collections import deque
@@ -45,12 +53,15 @@ import rclpy
 from controller_manager_msgs.srv import ListControllers, SwitchController
 from diagnostic_msgs.msg import DiagnosticArray
 from geometry_msgs.msg import TwistStamped
+from rcl_interfaces.msg import SetParametersResult
 from rcl_interfaces.srv import GetParameters
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from sensor_msgs.msg import JointState, Joy, JoyFeedback
-from std_msgs.msg import String
+from std_msgs.msg import Float32MultiArray, String
 from std_srvs.srv import Trigger
+
+from . import assist
 
 
 @dataclass
@@ -222,6 +233,12 @@ class JoyTeleop(Node):
         p("rate_hz", 50.0)
         p("policy_colors", [0, 255, 0, 255, 100, 0])
         p("led_root", "/sys/class/leds")
+        p("assist_button", 2)
+        p("assist.mode", "off")
+        p("assist.fan_topic", "/clear_fan")
+        defaults = assist.Settings()
+        for field in assist.Settings.__dataclass_fields__:
+            p(f"assist.{field}", getattr(defaults, field))
         g = lambda name: self.get_parameter(name).value  # noqa: E731
         self.mapping = {k: g(k) for k in (
             "forward_axis", "yaw_axis", "height_axis", "roll_axis",
@@ -248,6 +265,15 @@ class JoyTeleop(Node):
         self.default_limits = Limits(*d)
         self.policy_colors = [int(v) for v in g("policy_colors")]
         self.leds = PadLeds(g("led_root"))
+        self.assist_button = int(g("assist_button"))
+        self.assist_mode = g("assist.mode") if g("assist.mode") in assist.MODES else "off"
+        self.assist_settings = assist.Settings(**{
+            field: float(g(f"assist.{field}")) for field in assist.Settings.__dataclass_fields__})
+        self.assist_state = assist.State(mode=self.assist_mode)
+        self.fan: list | None = None
+        self.fan_time = 0.0
+        self.assist_sent: tuple = ()
+        self.assist_sent_time = 0.0
 
         manager = g("controller_manager")
         self.list_client = self.create_client(ListControllers, f"{manager}/list_controllers")
@@ -258,7 +284,10 @@ class JoyTeleop(Node):
         self.selected_pub = self.create_publisher(String, "/teleop/selected_policy", latched)
         self.status_pub = self.create_publisher(String, "/teleop/switch_status", latched)
         self.feedback_pub = self.create_publisher(JoyFeedback, "/joy/set_feedback", 10)
+        self.assist_pub = self.create_publisher(String, "/teleop/assist", latched)
         self.create_subscription(Joy, g("joy_topic"), self._on_joy, 10)
+        self.create_subscription(Float32MultiArray, g("assist.fan_topic"), self._on_fan, 5)
+        self.add_on_set_parameters_callback(self._on_parameters)
         # /joint_states runs at the control rate; it is decoded only while a
         # switch waits for still joints.
         self.joint_subscription = None
@@ -310,6 +339,49 @@ class JoyTeleop(Node):
             self.request_switch()
         if held and self.recentre_button in edges:
             self.recentre = True
+        if held and self.assist_button in edges:
+            self.set_assist(assist.MODES[(assist.MODES.index(self.assist_mode) + 1) % len(assist.MODES)])
+            self.pulses(assist.MODES.index(self.assist_mode) + 1)
+
+    def _on_fan(self, msg: Float32MultiArray) -> None:
+        fan = assist.fan_pairs(msg.data)
+        if fan is not None:
+            self.fan, self.fan_time = fan, time.monotonic()
+
+    def _on_parameters(self, parameters) -> SetParametersResult:
+        """assist.mode and the assist's settings change while driving; the rest is read at start."""
+        for parameter in parameters:
+            name = parameter.name
+            if name == "assist.mode":
+                if parameter.value not in assist.MODES:
+                    return SetParametersResult(successful=False, reason=f"assist.mode is one of {', '.join(assist.MODES)}")
+                self.set_assist(parameter.value)
+            elif name.startswith("assist.") and name[7:] in assist.Settings.__dataclass_fields__:
+                if not isinstance(parameter.value, (int, float)) or parameter.value < 0.0:
+                    return SetParametersResult(successful=False, reason=f"{name} is a number, not negative")
+                setattr(self.assist_settings, name[7:], float(parameter.value))
+        return SetParametersResult(successful=True)
+
+    def set_assist(self, mode: str) -> None:
+        if mode != self.assist_mode:
+            self.get_logger().warn(f"drive assist: {mode}")
+        self.assist_mode = mode
+        self.assist_state = assist.State(mode=mode)
+        self._tell_assist(time.monotonic(), force=True)
+
+    def _tell_assist(self, now: float, force: bool = False) -> None:
+        """/teleop/assist: the mode and what it is doing, when that changes and at most 5 times a second."""
+        state = self.assist_state
+        fresh = self.fan is not None and now - self.fan_time <= self.assist_settings.timeout_s
+        told = (state.mode, fresh, state.limiting, round(state.limit_m_s, 2) if state.limit_m_s is not None else None,
+                round(state.steer_rad, 2))
+        if not force and (told == self.assist_sent or now - self.assist_sent_time < 0.2):
+            return
+        self.assist_sent, self.assist_sent_time = told, now
+        self.assist_pub.publish(String(data=json.dumps({
+            "mode": state.mode, "data": fresh, "limiting": state.limiting, "limit_m_s": told[3],
+            "clear_m": None if state.clear_m is None else round(state.clear_m, 2),
+            "steer_rad": told[4], "yaw_rad_s": round(state.yaw_rad_s, 2)})))
 
     def _on_joints(self, msg: JointState) -> None:
         for i, name in enumerate(msg.name):
@@ -570,6 +642,9 @@ class JoyTeleop(Node):
                 self.publish(0.0, 0.0, 0.0, 0.0)
                 self.publishing = False
             self.recentre = False
+            if self.assist_state.limiting or self.assist_state.steer_rad:
+                self.assist_state = assist.State(mode=self.assist_mode)
+            self._tell_assist(now)
             return
         limits = self.limits_of(self.active)
         forward, yaw, height_rate, roll = stick_command(
@@ -587,6 +662,10 @@ class JoyTeleop(Node):
         # Deadman + jump button: a hop of jump_height_m, standing or driving, for policies
         # with a jump input (twist.linear.y; the others ignore it). One hop per press.
         jump = self.jump_height if pressed(self.joy.buttons, self.jump_button) else 0.0
+        forward, yaw, self.assist_state = assist.apply(
+            self.assist_mode, forward, yaw, self.fan, now - self.fan_time if self.fan is not None else None,
+            limits.yaw_rad_s, self.assist_state, self.assist_settings)
+        self._tell_assist(now)
         self.publish(forward, yaw, height_rate, roll, jump)
         self.publishing = True
 

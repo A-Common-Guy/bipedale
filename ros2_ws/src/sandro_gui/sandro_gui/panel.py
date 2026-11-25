@@ -596,6 +596,19 @@ class Panel:
 
     # Actions ------------------------------------------------------------
 
+    ASSIST_MODES = {"off": "off", "slow": "slow down before obstacles", "avoid": "slow down and steer around obstacles"}
+
+    def assist(self, body: dict) -> dict:
+        """joy_teleop's drive assist mode (sandro_bringup/assist.py): off, slow or avoid. It
+        acts on what the gamepad or the Drive page's sticks ask for, and only with the camera."""
+        mode = str(body.get("mode") or "")
+        if mode not in self.ASSIST_MODES:
+            raise ValueError("the drive assist is off, slow or avoid")
+        ok, reason = self._ros().set_parameter("/joy_teleop", "assist.mode", mode)
+        if not ok:
+            raise ValueError(reason or "joy_teleop refused: is the stack running with gamepad teleop?")
+        return {"mode": mode, "message": f"drive assist: {self.ASSIST_MODES[mode]}"}
+
     YAW_FILTER = "action.wheel_differential_filter_hz"
 
     def yaw_filter(self, body: dict) -> dict:
@@ -709,6 +722,8 @@ class Panel:
             return self.touch.update(body)
         if action == "yaw_filter":
             return self.yaw_filter(body)
+        if action == "assist":
+            return self.assist(body)
         if action == "launch/preview":
             return {"command": shlex.join(build_command(body, self.launcher.settings))}
         if action == "launch/start":

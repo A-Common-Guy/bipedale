@@ -85,7 +85,12 @@ function perceptionFast(fast) {
       if (trail.points.length > 4000) trail.points.splice(0, 1000);
     }
   }
-  if (odom !== null || mapView?.odom) mapView?.set({ odom, clear, trail: trail.points });
+  const assist = fast.ros?.assist || null;
+  if (odom !== null || mapView?.odom) {
+    mapView?.set({ odom, clear, trail: trail.points, fan: fast.ros?.clear_fan || null,
+      steer: assist && assist.mode === "avoid" && assist.steer_rad ? assist.steer_rad : null });
+  }
+  assistStatus(assist);
   view?.setMap(odom ? mapView?.map : null, odom, clear, ctx.state.info.perception || {});
   const max = ctx.state.info.perception?.clear_max_m ?? 2.0;
   const tile = $("#clear-tile");
@@ -108,6 +113,33 @@ function perceptionFast(fast) {
     reading("speed", odom ? signed(odom.speed, 2) : "—", "m/s", "From the wheels and the body's pitch rate"),
     reading("turning", odom ? signed((odom.yaw_rate * 180) / Math.PI, 0) : "—", "°/s", "The gyro's yaw rate"),
     reading("driven", num(trail.travelled, 1), "m", "Path length since the page opened or the path was cleared"));
+}
+
+// The drive assist of joy_teleop: its mode (the buttons set it, as L1 + square does) and
+// what it is doing to the command right now.
+const ASSIST = { off: "Off", slow: "Slow down", avoid: "Avoid" };
+let assistButtons = {};
+
+function assistStatus(assist) {
+  for (const [mode, button] of Object.entries(assistButtons)) {
+    button.classList.toggle("on", !!assist && assist.mode === mode);
+    button.disabled = !assist;
+  }
+  const status = $("#assist-status");
+  let text, level = "";
+  if (!assist) text = "Gamepad teleop is not running: start the stack with it to use the assist.";
+  else if (assist.mode === "off") text = "Off: the command goes out as the sticks give it.";
+  else if (!assist.data) [text, level] = ["No fresh map from the camera: the command goes out untouched.", "warn"];
+  else if (assist.limiting && assist.limit_m_s === 0) [text, level] = [assist.steer_rad
+    ? `Holding in front of the obstacle, turning ${assist.steer_rad > 0 ? "left" : "right"} to get past it.`
+    : "Holding the robot in front of the obstacle.", "warn"];
+  else if (assist.limiting) [text, level] = [`Limiting forward speed to ${num(assist.limit_m_s, 2)} m/s`
+    + (assist.steer_rad ? `, steering ${assist.steer_rad > 0 ? "left" : "right"}.` : "."), "warn"];
+  else if (assist.steer_rad) [text, level] = [`Steering ${assist.steer_rad > 0 ? "left" : "right"} around the obstacle.`, "warn"];
+  else [text, level] = [assist.mode === "slow" ? "On: slows down and stops before an obstacle in the track."
+    : "On: slows down before an obstacle and steers to the freer side while you push forward.", "ok"];
+  status.textContent = text;
+  status.className = `small ${level || "muted"}`;
 }
 
 function perception(slow) {
@@ -295,6 +327,15 @@ export function init(context) {
       trail.travelled = 0;
       mapView.set({ trail: trail.points });
     } }, "Clear path"));
+  assistButtons = Object.fromEntries(Object.entries(ASSIST).map(([mode, label]) => {
+    const button = h("button", { disabled: true, title: {
+      off: "The command goes out as the sticks give it",
+      slow: "The forward speed is limited so the robot stops short of an obstacle in its track",
+      avoid: "As Slow down, and while you push forward the robot steers to the heading with the most room" }[mode] }, label);
+    button.addEventListener("click", () => ctx.act("assist", { mode }).catch(() => {}));
+    return [mode, button];
+  }));
+  replace($("#assist-modes"), Object.values(assistButtons));
   setInterval(pollMap, 400);
   $("#problems-clear").addEventListener("click", () => ctx.act("problems/clear", {}, false));
   ctx.on("fast", onFast);

@@ -27,6 +27,8 @@ export class MapView {
     this.odom = null;         // {x, y, yaw}
     this.clear = null;        // m
     this.trail = [];          // [[x, y], ...] in the odometry's frame
+    this.fan = null;          // [[rad to the left, m free], ...] (/clear_fan)
+    this.steer = null;        // rad: the heading the drive assist steers to
     this.cells = document.createElement("canvas");
     this.cellsOf = null;
     new ResizeObserver(() => this.draw()).observe(canvas);
@@ -200,6 +202,26 @@ export class MapView {
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(`${this.clear.toFixed(2)} m`, tx + 8, ty);
+      }
+    }
+    // The free distance along the other headings (/clear_fan): a ray each, with a dot
+    // where an obstacle ends it; the one the drive assist steers to drawn strong.
+    for (const [angle, distance] of this.fan || []) {
+      const chosen = this.steer !== null && Math.abs(angle - this.steer) < 0.02;
+      if (Math.abs(angle) < 1e-6 && !chosen) continue;
+      const ca = Math.cos(angle), sa = Math.sin(angle);
+      const blocked = distance < g.clear_max_m - 1e-3;
+      line([body(0, 0), body(distance * ca, distance * sa)]);
+      ctx.strokeStyle = chosen ? COLOURS.bright : blocked ? "rgba(217, 162, 58, 0.55)" : "rgba(139, 147, 156, 0.35)";
+      ctx.lineWidth = chosen ? 2.5 : 1;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      if (blocked || chosen) {
+        const [px, py] = at(...body(distance * ca, distance * sa));
+        ctx.beginPath();
+        ctx.arc(px, py, chosen ? 4 : 2.5, 0, 2 * Math.PI);
+        ctx.fillStyle = chosen ? COLOURS.bright : COLOURS.warn;
+        ctx.fill();
       }
     }
     // The robot: torso, the two wheels, and which way it faces.

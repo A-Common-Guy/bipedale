@@ -14,6 +14,7 @@ service calls is in control.py.
 
 from __future__ import annotations
 
+import json
 import math
 import threading
 import time
@@ -38,7 +39,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.serialization import deserialize_message
 from rosidl_runtime_py.utilities import get_message
 from sensor_msgs.msg import Imu, JointState, Joy
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Float32, Float32MultiArray, String
 from std_srvs.srv import Trigger
 
 from . import gamepad
@@ -192,6 +193,7 @@ class RosBridge:
         self.controllers_time = None
         self.polled_hardware: list[dict] = []
         self.active_controller = self.selected_policy = None
+        self.assist: dict | None = None
         self._diag_raw: dict[str, tuple[bytes, float]] = {}
         self._diag_subs: dict[str, object] = {}
         self._rosout = None
@@ -266,6 +268,24 @@ class RosBridge:
         sub(String, "/teleop/selected_policy",
             lambda m: setattr(self, "selected_policy", m.data or None), LATCHED_QOS,
             callback_group=self.group)
+        sub(String, "/teleop/assist", self._on_assist, LATCHED_QOS, callback_group=self.group)
+
+    def _on_assist(self, message: String) -> None:
+        """joy_teleop's drive assist: its mode and what it is doing to the command."""
+        try:
+            assist = json.loads(message.data)
+        except ValueError:
+            return
+        if isinstance(assist, dict):
+            self.assist = assist
+
+    def clear_fan(self) -> list | None:
+        """/clear_fan: [rad to the left of the heading, m free] along several headings."""
+        message, _ = self._latest("/clear_fan", Float32MultiArray, 1.0)
+        if message is None or len(message.data) % 2:
+            return None
+        values = [float(v) for v in message.data]
+        return [[a, d] for a, d in zip(values[0::2], values[1::2])]
 
     @staticmethod
     def _on_raw(stream: _Topic, raw: bytes) -> None:
@@ -493,6 +513,7 @@ class RosBridge:
                 "imu_sensor_age_s": dynamic.get("imu", {}).get("age") if imu else None,
                 "joy": joy, "joy_age_s": joy_age if joy else None, "rates": rates,
                 "odom": self.odometry(), "clear_ahead": self.clear_ahead(),
+                "clear_fan": self.clear_fan(), "assist": self.assist,
                 "cmd_vel": command}
 
     def slow(self) -> dict:

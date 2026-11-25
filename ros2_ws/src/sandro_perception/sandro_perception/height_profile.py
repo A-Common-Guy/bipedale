@@ -427,22 +427,29 @@ class HeightProfile:
         local_map() result; taken now when None): m from the wheels' contact line, max_m
         when nothing is in the way. Unknown floor does not count: the camera never sees
         the first 0.35 m."""
+        return float(self.clear_fan((0.0,), local, max_m)[0])
+
+    def clear_fan(self, angles_rad, local=None, max_m: float = 2.0) -> np.ndarray:
+        """clear_ahead() along each of several headings, `angles_rad` to the left of the
+        robot's own: what it would have free if it turned that far on the spot first."""
         s = self.s
         cells, corner = self.local_map() if local is None else local
-        heading = np.array([math.cos(self.yaw), math.sin(self.yaw)])
-        left = np.array([-heading[1], heading[0]])
         half = s.body.half_track_m + s.corridor_margin_m
         along = np.arange(0.5 * s.cell_m, max_m, 0.5 * s.cell_m)
         across = np.linspace(-half, half, 2 * int(math.ceil(2 * half / s.cell_m)) + 1)
-        points = (np.array([self.x, self.y]) + along[:, None, None] * heading
-                  + across[None, :, None] * left)
+        yaw = self.yaw + np.asarray(angles_rad, dtype=float)
+        heading = np.stack([np.cos(yaw), np.sin(yaw)], -1)                  # [angles, 2]
+        left = np.stack([-heading[:, 1], heading[:, 0]], -1)
+        points = (np.array([self.x, self.y]) + along[None, :, None, None] * heading[:, None, None, :]
+                  + across[None, None, :, None] * left[:, None, None, :])  # [angles, along, across, 2]
         i = np.floor((points[..., 0] - corner[0]) / s.cell_m).astype(np.int64)
         j = np.floor((points[..., 1] - corner[1]) / s.cell_m).astype(np.int64)
         inside = (i >= 0) & (i < s.cells) & (j >= 0) & (j < s.cells)
         blocked = np.zeros(inside.shape, dtype=bool)
         blocked[inside] = cells[i[inside], j[inside]] == 100
-        rows = np.flatnonzero(blocked.any(1))
-        return float(along[rows[0]]) if len(rows) else float(max_m)
+        rows = blocked.any(2)                                               # [angles, along]
+        first = np.argmax(rows, axis=1)
+        return np.where(rows.any(1), along[first], float(max_m))
 
     # Output -------------------------------------------------------------
 

@@ -236,7 +236,7 @@ class DemoRos:
         self.params = {f"/{name}": _flatten(section["ros__parameters"])
                        for name, section in config.items() if name != "controller_manager"}
         self.params["/joy_teleop"] = {"speed_fraction": 1.0, "deadman_button": 9,
-                                      "handover_height_m": 0.17}
+                                      "handover_height_m": 0.17, "assist.mode": "off"}
         self.baseline = {node: dict(values) for node, values in self.params.items()}
         self._joy: tuple[float, dict] | None = None
 
@@ -302,16 +302,32 @@ class DemoRos:
         return {"age_s": 0.1, "frame": "odom", "resolution": cell, "width": n, "height": n,
                 "origin": [i0 * cell, j0 * cell], "cells": "".join(rows)}
 
-    def _clear_ahead(self) -> float:
+    def _clear(self, angle: float = 0.0) -> float:
         x, y, yaw = self._pose()
+        heading = yaw + angle
         for k in range(1, 100):
             ahead = 0.02 * k
             for left in (-0.23, -0.115, 0.0, 0.115, 0.23):
-                px = x + ahead * math.cos(yaw) - left * math.sin(yaw)
-                py = y + ahead * math.sin(yaw) + left * math.cos(yaw)
+                px = x + ahead * math.cos(heading) - left * math.sin(heading)
+                py = y + ahead * math.sin(heading) + left * math.cos(heading)
                 if self._solid(px, py) and self._seen(px - x, py - y, yaw):
                     return ahead
         return 2.0
+
+    def _clear_ahead(self) -> float:
+        return self._clear()
+
+    def _assist(self, fan: list) -> dict:
+        """What joy_teleop would report for the demo's fan with the stick held forward."""
+        mode = self.params["/joy_teleop"]["assist.mode"]
+        clear = self._clear()
+        limit = None if clear >= 2.0 or mode == "off" else round(math.sqrt(max(0.0, clear - 0.3)), 2)
+        steer = 0.0
+        if mode == "avoid" and clear < 1.2:
+            angle, room = max(fan, key=lambda pair: pair[1] - 0.5 * abs(pair[0]))
+            steer = round(angle, 2) if room - 0.5 * abs(angle) > clear + 0.25 else 0.0
+        return {"mode": mode, "data": True, "limiting": limit is not None and limit < 0.5, "limit_m_s": limit,
+                "clear_m": round(clear, 2), "steer_rad": steer, "yaw_rad_s": round(max(-1.0, min(1.0, 2 * steer)), 2)}
 
     def fast(self) -> dict:
         if not self.robot.running:
@@ -327,6 +343,7 @@ class DemoRos:
                  "/cmd_vel": {"hz": 0.0, "age_s": None, "count": 0},
                  "/odom": {"hz": 25.0, "age_s": 0.02, "count": 1},
                  "/clear_ahead": {"hz": 5.0, "age_s": 0.1, "count": 1},
+                 "/clear_fan": {"hz": 5.0, "age_s": 0.1, "count": 1},
                  "/local_map": {"hz": 5.0, "age_s": 0.1, "count": 1}}
         joy, joy_age, command = self._teleop()
         return {"joints": joints, "joints_age_s": 0.003, "imu": self.robot.imu(),
@@ -334,7 +351,11 @@ class DemoRos:
                 "joy": joy, "joy_age_s": joy_age, "rates": rates, "cmd_vel": command,
                 "odom": dict(zip(("x", "y", "yaw"), self._pose()), z=0.25, age_s=0.02, speed=0.15,
                              yaw_rate=0.05),
-                "clear_ahead": self._clear_ahead()}
+                "clear_ahead": self._clear_ahead(), **self._fan_and_assist()}
+
+    def _fan_and_assist(self) -> dict:
+        fan = [[math.radians(a), self._clear(math.radians(a))] for a in range(-60, 61, 15)]
+        return {"clear_fan": fan, "assist": self._assist(fan)}
 
     def _diagnostics(self, name: str) -> dict:
         kind = self.types[name].split("/")[-1]

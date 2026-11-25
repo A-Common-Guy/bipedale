@@ -15,7 +15,7 @@ ROS_MODULES = (
     "ament_index_python.packages", "launch.actions", "launch.event_handlers",
     "launch.substitutions", "launch_ros.actions", "rclpy.callback_groups", "rclpy.executors",
     "rclpy.node", "rclpy.qos", "controller_manager_msgs.srv", "diagnostic_msgs.msg",
-    "geometry_msgs.msg", "lifecycle_msgs.msg", "rcl_interfaces.srv", "sensor_msgs.msg",
+    "geometry_msgs.msg", "lifecycle_msgs.msg", "rcl_interfaces.msg", "rcl_interfaces.srv", "sensor_msgs.msg",
     "std_msgs.msg", "std_srvs.srv",
 )
 

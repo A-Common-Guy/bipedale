@@ -191,6 +191,11 @@ def guide(teleop: dict) -> dict:
            "text": f"One hop, about {100 * t.get('jump_height_m', 0.05):g} cm of wheel clearance, standing or "
                    "driving. Only policies with a hop input (rl_agile_step) use it."}]
           if t.get("jump_button", -1) >= 0 else []),
+        *([{"group": "Drive", "keys": [dead, _button(t["assist_button"])],
+           "text": "Next drive assist mode: off, slow (slows down and stops before an obstacle in "
+                   "the robot's track), avoid (and steers around it). One, two or three rumble "
+                   "pulses tell which. Needs the depth camera; also on the Overview's Perception panel."}]
+          if t.get("assist_button", -1) >= 0 else []),
         {"group": "Policies", "keys": [dead, _button(t["switch_button"])],
          "text": "Switch to the next policy (" + " → ".join(policies) + "). The robot first "
                  f"settles at {t.get('handover_height_m', 0.17):g} m with zero speed and roll, "

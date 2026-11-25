@@ -425,6 +425,13 @@ dialog label.check { margin-top: 10px; color: var(--muted); }
 .clear-bar i { display: block; height: 100%; background: var(--ok); }
 .clear-tile.warn .clear-bar i { background: var(--warn); }
 .clear-tile.error .clear-bar i { background: var(--error); }
+.assist { background: var(--well); border: 1px solid var(--line); border-radius: 4px; padding: 10px 12px; }
+.assist-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.assist .seg button { padding: 5px 12px; }
+.assist .seg button:disabled { opacity: 0.45; }
+#assist-status.warn { color: var(--warn); }
+#assist-status.ok { color: var(--ok); }
+.swatch.fan { height: 2px; border: none; background: #8b939c; border-radius: 0; }
 .camera-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 14px; }
 .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 4px; overflow: hidden; }
 .seg button { border: none; border-radius: 0; background: transparent; color: var(--muted); padding: 3px 10px; font-size: 12px; }
