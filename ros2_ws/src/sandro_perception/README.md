@@ -15,7 +15,7 @@ One node, `height_profile`, publishes:
 | `/drive_hints` | `std_msgs/Float32MultiArray`, for `joy_teleop`'s drive assist: the distance to the nearest edge of a drop in the track, the range and bearing of the thing to follow (`follow.py`), and the free distance along nine headings |
 
 Nothing here commands the robot, and the control loop keeps its priority:
-depth runs at 424 x 240 and 15 Hz, an image costs about 8 ms on the Pi 4, and
+depth runs at 424 x 240 and 15 Hz, an image costs about 5 ms on an idle Pi 4, and
 the 300 Hz topics are sampled at 50 Hz without waking an executor.
 
 ## Odometry and the local map
@@ -40,9 +40,13 @@ the 300 Hz topics are sampled at 50 Hz without waking an executor.
   (`local_map.void_floor`). A pixel with no depth at all says nothing.
 - **Something to follow** (`follow.py`). What stands 0.12-0.45 m above the
   floor, 0.35-1.6 m ahead and within 0.35 m of straight on, is taken as the
-  target and kept track of as it moves, by where it was a moment ago, until
-  unseen for a second. The camera sees legs, not people: it cannot tell a
-  person from a chair, only that the thing is narrower than a wall.
+  target and kept track of as it moves: its points are looked for where it
+  should be now (its last place moved on at its speed), its place is the
+  middle of them in two passes, and its velocity over the floor is kept, so
+  `/drive_hints` also says how fast it walks away or comes closer. Unseen, it
+  is reported where it was last seen with its age, the search widening, for
+  3 s. The camera sees legs, not people: it cannot tell a person from a chair,
+  only that the thing is narrower than a wall.
 - **Limits.** The view is 87 degrees wide and starts 0.35 m ahead of the
   wheels; nothing beside or behind the robot is seen, and what was seen is
   forgotten after `map.max_age_s`. Anything above 0.45 m over the floor is

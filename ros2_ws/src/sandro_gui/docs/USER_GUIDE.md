@@ -230,9 +230,17 @@ of the gamepad or the Drive page's sticks for what the camera has seen:
 - **Follow**: hold L1 + R1 and the robot drives after what the camera tracks,
   keeping **Follow distance** to it. The camera sees legs, not people: it
   takes whatever stands 0.35 to 1.6 m straight ahead of the robot when
-  nothing is tracked, so step in front of it first. The map shows the target
-  as a ring, whether or not the buttons are held. Released, or with the
-  target lost for a second, the robot stands.
+  nothing is tracked, so step in front of it first. Then:
+  - it keeps your pace (your walking speed is added to its own), up to 0.8 m/s
+    or the running controller's limit, and turns to face you;
+  - walk towards it and it backs away, up to 0.35 m/s. It stops short of
+    anything the map still remembers behind it; where the map knows nothing
+    it backs blind, so mind what is behind the robot;
+  - step out of its view and it turns to where it last saw you and waits
+    there; the tracker looks for you around that place, wider as time passes,
+    for 3 s, then drops you. Something standing straight ahead is then taken;
+  - the map shows the target as a ring with a stroke for the way it walks,
+    dashed while it is out of view, whether or not the buttons are held.
 
 The sliders act at once and last until the stack is restarted; the values it
 starts with are in `teleop.yaml`. All of it is an aid, not a safety function:

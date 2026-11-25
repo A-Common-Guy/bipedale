@@ -24,9 +24,15 @@ Beside the mode, two things of their own:
            its distance is its own and larger.
     follow       while the driver holds the follow button with the deadman, the robot
            drives after the thing the camera tracks (what stood in front of it: a
-           person's legs) and keeps `follow_distance_m` to it, turning to face it. The
-           sticks are ignored meanwhile; the speed limits above hold, and steering
-           around obstacles is off (the thing followed is one). No target: it stands.
+           person's legs) and keeps `follow_distance_m` to it, turning to face it. It
+           keeps pace: the speed at which the target walks away is added to the command,
+           so it does not lag behind a walker. Walk towards it and it backs away, as
+           fast as `follow_back_m_s`, held `back_stop_m` short of what the map still
+           remembers behind the robot; where the map knows nothing it backs blind.
+           Lost from view, the robot turns to where the target was last seen and
+           waits there until it is dropped. The sticks are ignored meanwhile; the
+           speed limits above hold, and steering around obstacles is off (the thing
+           followed is one). No target: it stands.
 
 An aid for the driver, not a safety function: the camera sees 87 degrees ahead from
 0.35 m, nothing behind or beside the robot, nothing thinner than a few centimetres and
@@ -57,12 +63,15 @@ class Settings:
     keep_side_m: float = 0.3        # the other side must be this much better to change sides
     cliff_stop_m: float = 0.5       # the cliff guard: stand still this far from the edge of a drop
     follow_distance_m: float = 0.8  # follow: the distance kept to the target
-    follow_gain_per_s: float = 1.0  # forward speed per metre of distance error
-    follow_speed_m_s: float = 0.4   # the most forward speed while following
-    follow_back_m_s: float = 0.15   # the most it backs away from a target that comes closer
-    follow_deadband_m: float = 0.08 # no forward motion for a distance error within this
-    follow_yaw_gain_per_s: float = 2.0   # yaw rate per radian of bearing
-    follow_yaw_rad_s: float = 1.2   # the most yaw rate while following
+    follow_gain_per_s: float = 1.2  # forward speed per metre of distance error
+    follow_pace: float = 0.9        # share of the target's own speed added to the command
+    follow_speed_m_s: float = 0.8   # the most forward speed while following (and never above the controller's own)
+    follow_back_m_s: float = 0.35   # the most it backs away from a target that comes closer
+    follow_deadband_m: float = 0.06 # no motion for a distance error within this, the target standing
+    follow_yaw_gain_per_s: float = 2.5   # yaw rate per radian of bearing
+    follow_yaw_rad_s: float = 1.5   # the most yaw rate while following
+    follow_seen_s: float = 0.4      # a target unseen for longer is only turned to, not driven after
+    back_stop_m: float = 0.25       # backing away: stand still this far from what the map remembers behind
 
 
 @dataclass
@@ -78,7 +87,9 @@ class State:
     drop_m: float | None = None     # the nearest edge of a drop in the track, None when there is none
     cliff_limiting: bool = False    # the cliff guard is what holds the speed down
     following: bool = False         # the follow button is held
-    target: tuple | None = None     # (range m, bearing rad) of the thing followed
+    target: tuple | None = None     # (range m, bearing rad, speed away m/s, age s) of the thing followed
+    searching: bool = False         # following, the target out of view: turning to where it was
+    back_m: float | None = None     # free straight back, where the map remembers something
 
 
 @dataclass
@@ -86,7 +97,7 @@ class Hints:
     """/drive_hints, decoded."""
     fan: list                       # [(rad to the left, m free), ...]
     drop_m: float                   # m to the nearest edge of a drop in the track (clear_max_m: none)
-    target: tuple | None            # (range m, bearing rad) of the thing to follow
+    target: tuple | None            # (range m, bearing rad, speed away m/s, age s) of the thing to follow
 
 
 def speed_limit(clear_m: float, s: Settings) -> float | None:
@@ -104,7 +115,7 @@ def best_heading(fan: list[tuple[float, float]], previous_rad: float, s: Setting
     ahead = min((pair for pair in fan), key=lambda pair: abs(pair[0]))[1]
     best, best_score = 0.0, ahead + s.gain_m
     for angle, clear in fan:
-        if abs(angle) < 1e-6:
+        if abs(angle) < 1e-6 or abs(angle) > math.pi / 2.0:       # not straight on, and not backwards
             continue
         score = clear - s.turn_cost_m_rad * abs(angle)
         if previous_rad and angle * previous_rad > 0.0:
@@ -116,25 +127,37 @@ def best_heading(fan: list[tuple[float, float]], previous_rad: float, s: Setting
 
 def follow_command(target: tuple | None, s: Settings) -> tuple[float, float]:
     """(forward m/s, yaw rad/s) that keeps follow_distance_m to the target and faces it;
-    standing still without one."""
+    standing still without one. target: (range m, bearing rad[, speed away m/s, age s])."""
     if target is None:
         return 0.0, 0.0
-    distance, bearing = target
-    error = distance - s.follow_distance_m
-    forward = 0.0 if abs(error) < s.follow_deadband_m else s.follow_gain_per_s * error
-    # Facing away from it, turn first: driving on would lose it from the camera's view.
-    forward *= math.cos(abs(bearing) * 2.0) if abs(bearing) < math.pi / 4.0 else 0.0
-    forward = max(-s.follow_back_m_s, min(s.follow_speed_m_s, forward))
+    distance, bearing = target[0], target[1]
+    away, age = (target[2], target[3]) if len(target) >= 4 else (0.0, 0.0)
     yaw = max(-s.follow_yaw_rad_s, min(s.follow_yaw_rad_s, s.follow_yaw_gain_per_s * bearing))
+    if age > s.follow_seen_s:
+        # Out of view: turn to where it was last seen, and wait there.
+        return 0.0, yaw
+    error = distance - s.follow_distance_m
+    standing = abs(away) < 0.1
+    forward = 0.0 if standing and abs(error) < s.follow_deadband_m else s.follow_gain_per_s * error
+    # Keep its pace: a walker is followed at the walker's speed, not at the distance error's.
+    # (A standing target's speed is the tracker's noise: it would make the robot hunt.)
+    if not standing:
+        forward += s.follow_pace * away
+    # Facing away from it, turn first: driving on would lose it from the camera's view.
+    if forward > 0.0:
+        forward *= math.cos(abs(bearing) * 2.0) if abs(bearing) < math.pi / 4.0 else 0.0
+    forward = max(-s.follow_back_m_s, min(s.follow_speed_m_s, forward))
     return forward, yaw
 
 
 def apply(mode: str, forward: float, yaw: float, hints: Hints | list | None,
           age_s: float | None, yaw_limit: float, previous: State | None = None,
-          s: Settings | None = None, cliff: bool = False, follow: bool = False) -> tuple[float, float, State]:
+          s: Settings | None = None, cliff: bool = False, follow: bool = False,
+          forward_limit: float = 0.0) -> tuple[float, float, State]:
     """(forward, yaw, state) for the driver's (forward m/s, yaw rad/s). hints: /drive_hints
     (or only its fan, as (rad, m) pairs), age_s: how old it is; yaw_limit: the running
-    controller's yaw limit; cliff: the cliff guard is on; follow: the follow button is held."""
+    controller's yaw limit; cliff: the cliff guard is on; follow: the follow button is held;
+    forward_limit: the running controller's speed limit, which follow keeps to (0: unknown)."""
     s = s or Settings()
     if hints is not None and not isinstance(hints, Hints):
         hints = Hints(fan=list(hints), drop_m=s.clear_max_m, target=None) if hints else None
@@ -144,6 +167,20 @@ def apply(mode: str, forward: float, yaw: float, hints: Hints | list | None,
         # Without the camera there is nothing to follow: the robot stands.
         state.target = hints.target if fresh else None
         forward, yaw = follow_command(state.target, s)
+        if forward_limit > 0.0:
+            forward = max(-forward_limit, min(forward_limit, forward))
+        if yaw_limit > 0.0:
+            yaw = max(-yaw_limit, min(yaw_limit, yaw))
+        state.searching = state.target is not None and len(state.target) >= 4 and state.target[3] > s.follow_seen_s
+        if fresh and forward < 0.0:
+            # Backing away: held short of what the map remembers behind the robot. Where it
+            # remembers nothing the fan reads free, and the robot backs blind.
+            behind = [clear for angle, clear in hints.fan if abs(abs(angle) - math.pi) < 0.2]
+            if behind and behind[0] < s.clear_max_m - 1e-3:
+                state.back_m = behind[0]
+                limit = math.sqrt(2.0 * s.decel_m_s2 * max(0.0, behind[0] - s.back_stop_m))
+                if -forward > limit:
+                    forward, state.limiting = -limit, True
     if not fresh or (state.mode == "off" and not cliff and not follow):
         return forward, yaw, state
     state.data = True
@@ -177,15 +214,15 @@ def apply(mode: str, forward: float, yaw: float, hints: Hints | list | None,
 
 
 def hints(data) -> Hints | None:
-    """/drive_hints' data ([drop m, target range m, target bearing rad, then (rad, m)
-    pairs]); None when it is not that."""
+    """/drive_hints' data ([drop m; the target's range m, bearing rad, speed away m/s and
+    age s; then (rad, m) pairs]); None when it is not that."""
     values = [float(v) for v in data]
-    if len(values) < 5 or len(values) % 2 == 0 or not math.isfinite(values[0]):
+    if len(values) < 7 or len(values) % 2 == 0 or not math.isfinite(values[0]):
         return None
-    fan = fan_pairs(values[3:])
+    fan = fan_pairs(values[5:])
     if fan is None:
         return None
-    target = (values[1], values[2]) if math.isfinite(values[1]) and math.isfinite(values[2]) else None
+    target = tuple(values[1:5]) if all(math.isfinite(v) for v in values[1:5]) else None
     return Hints(fan=fan, drop_m=values[0], target=target)
 
 

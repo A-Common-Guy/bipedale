@@ -145,15 +145,22 @@ function assistStatus(assist, target) {
   }
   const follow = $("#follow-status");
   const where = target ? `${num(target[0], 2)} m ahead, ${num(Math.abs((target[1] * 180) / Math.PI), 0)}° ${target[1] >= 0 ? "left" : "right"}` : null;
+  const unseen = target && target[3] > 0.4;
+  const moving = target && !unseen && Math.abs(target[2]) >= 0.1
+    ? `, ${target[2] > 0 ? "walking away" : "coming closer"} at ${num(Math.abs(target[2]), 1)} m/s` : "";
   const hold = ctx.state.info.guide?.labels ? "L1 + R1" : "the follow buttons";
   if (!assist) [follow.textContent, follow.className] = ["", "small muted follow-status"];
   else if (assist.following) {
-    [follow.textContent, follow.className] = target
-      ? [`Following: target ${where}, keeping ${num(assist.follow_distance_m, 2)} m.`, "small ok follow-status"]
+    [follow.textContent, follow.className] = unseen
+      ? [`Following: lost from view ${num(target[3], 1)} s ago, turning to where it was (${where}).`, "small warn follow-status"]
+      : target
+      ? [`Following: target ${where}${moving}, keeping ${num(assist.follow_distance_m, 2)} m.`
+        + (assist.back_m !== null && assist.back_m !== undefined ? ` Backing away, ${num(assist.back_m, 2)} m free behind.` : ""), "small ok follow-status"]
       : ["Follow held, nothing to follow: the robot stands. Step in front of it, 0.4 to 1.6 m ahead.", "small warn follow-status"];
   } else {
     [follow.textContent, follow.className] = [target
-      ? `Follow: something stands ${where}. Hold ${hold} and the robot follows it.`
+      ? (unseen ? `Follow: the target was last seen ${num(target[3], 1)} s ago, ${where}.`
+        : `Follow: something stands ${where}${moving}. Hold ${hold} and the robot follows it.`)
       : `Follow: nothing in front to follow. Stand 0.4 to 1.6 m ahead of the robot, then hold ${hold}.`, "small muted follow-status"];
   }
   for (const [mode, button] of Object.entries(assistButtons)) {

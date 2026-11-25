@@ -233,6 +233,8 @@ export class MapView {
     for (const [angle, distance] of this.fan || []) {
       const chosen = this.steer !== null && Math.abs(angle - this.steer) < 0.02;
       if (Math.abs(angle) < 1e-6 && !chosen) continue;
+      // Straight back: drawn only where the map remembers something there.
+      if (Math.abs(angle) > Math.PI / 2 && distance >= g.clear_max_m - 1e-3) continue;
       const ca = Math.cos(angle), sa = Math.sin(angle);
       const blocked = distance < g.clear_max_m - 1e-3;
       line([body(0, 0), body(distance * ca, distance * sa)]);
@@ -251,10 +253,11 @@ export class MapView {
     // The thing to follow: a ring where it stands, strong while it is followed, and the
     // distance the robot keeps to it.
     if (this.target) {
-      const [range, bearing] = this.target;
+      const [range, bearing, away = 0, age = 0] = this.target;
       const centre = body(range * Math.cos(bearing), range * Math.sin(bearing));
       const [tx, ty] = at(...centre);
-      const colour = this.following ? "#e8c547" : "rgba(232, 197, 71, 0.55)";
+      const unseen = age > 0.4;       // out of view: where it was last seen, fainter
+      const colour = this.following && !unseen ? "#e8c547" : "rgba(232, 197, 71, 0.55)";
       line([body(0, 0), centre]);
       ctx.strokeStyle = colour;
       ctx.setLineDash(this.following ? [] : [4, 4]);
@@ -263,9 +266,20 @@ export class MapView {
       ctx.setLineDash([]);
       ctx.beginPath();
       ctx.arc(tx, ty, 0.14 * v.scale, 0, 2 * Math.PI);
-      ctx.lineWidth = this.following ? 3 : 1.5;
+      ctx.lineWidth = this.following && !unseen ? 3 : 1.5;
+      ctx.setLineDash(unseen ? [3, 4] : []);
       ctx.stroke();
+      ctx.setLineDash([]);
       ctx.lineWidth = 1;
+      if (!unseen && Math.abs(away) >= 0.1) {
+        // Which way it walks along the line from the robot, a second's worth.
+        const tip = body((range + away) * Math.cos(bearing), (range + away) * Math.sin(bearing));
+        line([centre, tip]);
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.lineWidth = 1;
+      }
       if (this.following && this.followDistance) {
         ctx.beginPath();
         ctx.arc(tx, ty, this.followDistance * v.scale, 0, 2 * Math.PI);

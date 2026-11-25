@@ -14,8 +14,9 @@ Drive assist (assist.py; needs the camera, sandro_perception's /drive_hints):
                    doing on /teleop/assist.
     L1 + R1 held   follow: the robot drives after what the camera tracks (what
                    stood in front of it) and keeps `assist.follow_distance_m`
-                   to it. The left stick is ignored meanwhile; release R1 to
-                   drive again.
+                   to it, at its pace, backing away when it comes closer and
+                   turning to where it was last seen when it is lost. The
+                   left stick is ignored meanwhile; release R1 to drive again.
     `assist.cliff` the cliff guard, in every mode: stop `assist.cliff_stop_m`
                    short of the edge of a drop. The panel switches it.
 
@@ -397,7 +398,8 @@ class JoyTeleop(Node):
         target = self.hints.target if fresh else None
         told = (state.mode, fresh, state.limiting, round(state.limit_m_s, 2) if state.limit_m_s is not None else None,
                 round(state.steer_rad, 2), state.cliff, state.cliff_limiting, state.following,
-                None if target is None else (round(target[0], 1), round(target[1], 1)),
+                None if target is None else (round(target[0], 1), round(target[1], 1), target[3] > 0.4),
+                state.searching,
                 round(self.hints.drop_m, 1) if fresh else None)
         if not force and (told == self.assist_sent or now - self.assist_sent_time < 0.2):
             return
@@ -415,7 +417,11 @@ class JoyTeleop(Node):
             else round(self.hints.drop_m, 2),
             "cliff_stop_m": self.assist_settings.cliff_stop_m,
             "following": state.following, "follow_distance_m": self.assist_settings.follow_distance_m,
-            "target": None if target is None else [round(target[0], 2), round(target[1], 2)]})))
+            "follow_back_m_s": self.assist_settings.follow_back_m_s,
+            "target": None if target is None else [round(target[0], 2), round(target[1], 2)],
+            "target_speed_m_s": None if target is None else round(target[2], 2),
+            "target_age_s": None if target is None else round(target[3], 1),
+            "searching": state.searching, "back_m": None if state.back_m is None else round(state.back_m, 2)})))
 
     def _on_joints(self, msg: JointState) -> None:
         for i, name in enumerate(msg.name):
@@ -699,7 +705,7 @@ class JoyTeleop(Node):
         forward, yaw, self.assist_state = assist.apply(
             self.assist_mode, forward, yaw, self.hints, now - self.hints_time if self.hints is not None else None,
             limits.yaw_rad_s, self.assist_state, self.assist_settings, cliff=self.assist_cliff,
-            follow=pressed(self.joy.buttons, self.follow_button))
+            follow=pressed(self.joy.buttons, self.follow_button), forward_limit=limits.forward_m_s * self.fraction)
         self._tell_assist(now)
         self.publish(forward, yaw, height_rate, roll, jump)
         self.publishing = True

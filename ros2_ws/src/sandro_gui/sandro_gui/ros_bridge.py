@@ -3,7 +3,8 @@
 Read side: topic rates (raw subscriptions, so counting costs no
 deserialisation), joint states, IMU, gamepad, per-drive health from the
 health broadcaster's DynamicJointState, the controllers' ~/diagnostics,
-/rosout. Write side: only the controller manager's own services (load,
+/rosout. The streams (`sampled` in gui.yaml) and the diagnostics are taken by
+the ticker from a node no executor spins, so their messages wake nothing. Write side: only the controller manager's own services (load,
 configure, switch, hardware lifecycle), parameter services and Trigger
 services (E-stop, clear errors, a policy's arm_handover); the same calls
 `ros2 control`, joy_teleop and joy_estop make. The panel publishes one
@@ -49,6 +50,10 @@ from .logbook import ERROR, INFO, WARN, Logbook
 SENSOR_QOS = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
 # Sampled topics queue between two ticker passes: 300 Hz for up to a third of a second.
 SAMPLED_QOS = QoSProfile(depth=100, reliability=ReliabilityPolicy.BEST_EFFORT)
+# Diagnostics are read twice a second: only the newest message is kept.
+NEWEST_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+DIAGNOSTICS_PERIOD_S = 0.2
+RATES_PERIOD_S = 0.5
 LATCHED_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                          durability=DurabilityPolicy.TRANSIENT_LOCAL)
 ROSOUT_QOS = QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE,
@@ -164,6 +169,21 @@ def _take(subscription):
     return taken, None
 
 
+def _lag(info, wall: float, gap: float, limit: float = 1.0) -> float:
+    """How long ago the message with this info arrived, taken `gap` s after the take before.
+
+    The middleware's reception time when it has one (Cyclone DDS reports the time of the
+    take instead); otherwise the publication time, which cannot say more than `gap`.
+    """
+    if not isinstance(info, dict):
+        return 0.0
+    received, source = info.get("received_timestamp"), info.get("source_timestamp")
+    lag = wall - received * 1e-9 if received else 0.0
+    if source:
+        lag = max(lag, min(wall - source * 1e-9, gap))
+    return min(max(lag, 0.0), limit)
+
+
 class RosBridge:
     def __init__(self, cfg: dict, logbook: Logbook, use_rosout=lambda: True) -> None:
         self.cfg = cfg
@@ -206,6 +226,7 @@ class RosBridge:
         self.health_topics = [t["name"] for t in topics if t["type"] == HEALTH_TYPE]
         self._sampled: list[tuple[_Topic, object]] = []
         self._sample_lock = threading.Lock()
+        self._sample_time = self._sampled_rates = self._diag_time = time.monotonic()
         self._dynamic_cache: tuple[float, dict] = (0.0, {})
         self.polled_controllers: list[dict] = []
         self.controllers_time = None
@@ -247,6 +268,7 @@ class RosBridge:
         self._thread.join(timeout=2.0)
         with self._sample_lock:
             self._sampled = []
+            self._diag_fixed, self._diag_subs = {}, {}
             self.sampler.destroy_node()
         self.node.destroy_node()
         rclpy.try_shutdown()
@@ -265,8 +287,8 @@ class RosBridge:
     # Subscriptions ------------------------------------------------------
 
     def _subscribe(self) -> None:
-        # Raw: a callback only counts and keeps the bytes; the snapshots
-        # deserialize the latest message, 20 times a second.
+        # Raw: only counted and the bytes kept; the snapshots deserialize the
+        # latest message, 20 times a second.
         sub = self.node.create_subscription
         for name, topic in self.topics.items():
             kind, stream = get_message(topic["type"]), self.streams[name]
@@ -278,9 +300,7 @@ class RosBridge:
             sub(kind, name, lambda raw, stream=stream: self._on_raw(stream, raw), qos,
                 callback_group=self.group, raw=True)
         # The perception node's diagnostics (sandro_perception), when the camera or the odometry runs.
-        sub(DiagnosticArray, "/height_profile/diagnostics",
-            lambda raw: self._on_diag("height_profile", raw), SENSOR_QOS,
-            callback_group=self.group, raw=True)
+        self._diag_fixed = {"height_profile": self._diagnostics_subscription("height_profile")}
         sub(String, "/teleop/active_controller",
             lambda m: setattr(self, "active_controller", m.data or None), LATCHED_QOS,
             callback_group=self.group)
@@ -301,13 +321,14 @@ class RosBridge:
     def drive_hints(self) -> dict:
         """/drive_hints (sandro_perception, for joy_teleop's assist): the free distance along
         several headings as [rad to the left, m] pairs, the distance to the nearest drop in
-        the track, and the [range m, bearing rad] of the thing to follow."""
+        the track, and the thing to follow: [range m, bearing rad, speed away m/s, s since
+        it was last seen]."""
         message, _ = self._latest("/drive_hints", Float32MultiArray, 1.0)
-        if message is None or len(message.data) < 5 or len(message.data) % 2 == 0:
+        if message is None or len(message.data) < 7 or len(message.data) % 2 == 0:
             return {"clear_fan": None, "drop_ahead": None, "follow_target": None}
         values = [float(v) for v in message.data]
-        target = values[1:3] if math.isfinite(values[1]) and math.isfinite(values[2]) else None
-        return {"clear_fan": [[a, d] for a, d in zip(values[3::2], values[4::2])],
+        target = values[1:5] if all(math.isfinite(v) for v in values[1:5]) else None
+        return {"clear_fan": [[a, d] for a, d in zip(values[5::2], values[6::2])],
                 "drop_ahead": values[0] if math.isfinite(values[0]) else None, "follow_target": target}
 
     @staticmethod
@@ -316,10 +337,15 @@ class RosBridge:
         stream.last = time.monotonic()
         stream.raw = raw
 
+    def _diagnostics_subscription(self, name: str):
+        return self.sampler.create_subscription(
+            DiagnosticArray, f"/{name}/diagnostics", lambda _: None, NEWEST_QOS, raw=True)
+
     def sample(self) -> None:
         """Take every queued message of the sampled topics; the ticker calls it at its fast rate."""
         with self._sample_lock:
             now, wall = time.monotonic(), time.time()
+            gap, self._sample_time = now - self._sample_time, now
             for stream, subscription in self._sampled:
                 latest = info = None
                 for _ in range(1000):
@@ -335,9 +361,25 @@ class RosBridge:
                     continue
                 stream.raw = latest
                 # The age of the newest message, not of this pass.
-                received = (info or {}).get("received_timestamp") if isinstance(info, dict) else 0
-                lag = wall - received * 1e-9 if received else 0.0
-                stream.last = now - min(max(lag, 0.0), 1.0)
+                stream.last = now - _lag(info, wall, gap)
+            # Right after the take, so a rate counts every message that has arrived.
+            if now - self._sampled_rates >= RATES_PERIOD_S:
+                for stream, _ in self._sampled:
+                    stream.update(now - self._sampled_rates)
+                self._sampled_rates = now
+            if now - self._diag_time >= DIAGNOSTICS_PERIOD_S:
+                self._take_diagnostics(now, wall)
+
+    def _take_diagnostics(self, now: float, wall: float) -> None:
+        """The newest diagnostics message of each controller; call with the sample lock held."""
+        gap, self._diag_time = now - self._diag_time, now
+        for name, subscription in (*self._diag_fixed.items(), *self._diag_subs.items()):
+            try:
+                raw, info = _take(subscription)
+            except Exception:  # noqa: BLE001 - a broken take is no message
+                continue
+            if raw is not None:
+                self._diag_raw[name] = (raw, now - _lag(info, wall, gap, 10.0))
 
     def _sync_rosout(self) -> None:
         want = self.use_rosout()
@@ -422,17 +464,23 @@ class RosBridge:
         self.log.add(ROS_LEVELS.get(msg.level, INFO), msg.name, msg.msg, origin="rosout",
                      stamp=stamp or None)
 
-    def _on_diag(self, name: str, raw: bytes) -> None:
-        self._diag_raw[name] = (raw, time.monotonic())
-
     def _update_rates(self) -> None:
+        """The rates of the topics the executor delivers; sample() has those of the sampled ones."""
         now = time.monotonic()
         dt = now - self._last_rates
         self._last_rates = now
         if dt <= 0:
             return
+        sampled = {id(stream) for stream, _ in self._sampled}
         for stream in self.streams.values():
-            stream.update(dt)
+            if id(stream) not in sampled:
+                stream.update(dt)
+        # No ticker pass for a while: nothing is being counted.
+        with self._sample_lock:
+            if now - self._sampled_rates > 3 * RATES_PERIOD_S:
+                for stream, _ in self._sampled:
+                    stream.update(now - self._sampled_rates)
+                self._sampled_rates = now
 
     # Polling ------------------------------------------------------------
 
@@ -452,9 +500,10 @@ class RosBridge:
                 self._on_hardware)
 
     def _forget_diagnostics(self, keep: set[str]) -> None:
-        for name in [n for n in self._diag_subs if n not in keep]:
-            self.node.destroy_subscription(self._diag_subs.pop(name))
-            self._diag_raw.pop(name, None)
+        with self._sample_lock:
+            for name in [n for n in self._diag_subs if n not in keep]:
+                self.sampler.destroy_subscription(self._diag_subs.pop(name))
+                self._diag_raw.pop(name, None)
 
     def _on_listed(self, future) -> None:
         self._listing = 0.0
@@ -469,12 +518,10 @@ class RosBridge:
         } for c in listed]
         self.controllers_time = time.monotonic()
         self._forget_diagnostics({c.name for c in listed})
-        for c in listed:
-            if c.name not in self._diag_subs and "broadcaster" not in c.type.lower():
-                self._diag_subs[c.name] = self.node.create_subscription(
-                    DiagnosticArray, f"/{c.name}/diagnostics",
-                    lambda raw, name=c.name: self._on_diag(name, raw), SENSOR_QOS,
-                    callback_group=self.group, raw=True)
+        with self._sample_lock:
+            for c in listed:
+                if c.name not in self._diag_subs and "broadcaster" not in c.type.lower():
+                    self._diag_subs[c.name] = self._diagnostics_subscription(c.name)
 
     def _on_hardware(self, future) -> None:
         self._listing_hw = 0.0
@@ -544,6 +591,8 @@ class RosBridge:
         now = time.monotonic()
         dynamic = self.dynamic()
         health = self._health_stream()
+        with self._sample_lock:
+            self._take_diagnostics(now, time.time())
         diagnostics = {}
         for name, (raw, stamp) in list(self._diag_raw.items()):
             if now - stamp > 2.0:

@@ -52,7 +52,8 @@ joy_teleop:
       # Follow (L1 + R1 held): the distance kept to the thing followed, and the
       # most forward speed after it.
       follow_distance_m: 0.8
-      follow_speed_m_s: 0.4
+      follow_speed_m_s: 0.8    # and never above the running controller's own limit
+      follow_back_m_s: 0.35    # the most it backs away when the target comes closer
     estop_axes: [4, 5]         # the E-stop chord aborts a switch in progress
     estop_pressed_below: -0.5
     # Policies the switch cycles through, in rumble order (1 pulse, 2 ...).

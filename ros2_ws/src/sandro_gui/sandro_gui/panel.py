@@ -600,7 +600,8 @@ class Panel:
 
     # What the Perception panel tunes, with the range it may ask for.
     ASSIST_TUNING = {"stop_m": (0.15, 1.5), "avoid_within_m": (0.3, 2.0), "decel_m_s2": (0.1, 2.0),
-                     "cliff_stop_m": (0.2, 1.5), "follow_distance_m": (0.5, 1.5), "follow_speed_m_s": (0.1, 0.8)}
+                     "cliff_stop_m": (0.2, 1.5), "follow_distance_m": (0.5, 1.5), "follow_speed_m_s": (0.1, 0.8),
+                     "follow_back_m_s": (0.0, 0.5)}
 
     def assist(self, body: dict) -> dict:
         """joy_teleop's drive assist (sandro_bringup/assist.py): its mode (off, slow or avoid)

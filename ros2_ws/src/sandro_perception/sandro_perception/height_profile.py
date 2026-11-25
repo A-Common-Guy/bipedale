@@ -150,26 +150,37 @@ def leg_forward_kinematics(theta_inner, theta_outer, body: Body):
             body.upper_m * math.cos(theta_inner) + body.lower_m * math.sin(b1))
 
 
+def _axle_points(joints: dict, body: Body):
+    """axles() as two tuples of floats, (right, left): the state update runs on these, a
+    numpy call on two or three numbers costs the Pi more than the arithmetic."""
+    right = leg_forward_kinematics(joints["right_motor_inner"], joints["right_motor_outer"], body)
+    left = leg_forward_kinematics(joints["left_motor_inner"], joints["left_motor_outer"], body)
+    if right is None:
+        right = (0.5 * body.base_m, 0.17)
+    if left is None:
+        left = (0.5 * body.base_m, 0.17)
+    return ((body.rear_pivot_x_m + 1.0 * right[0], -body.half_track_m, body.pivot_z_m - right[1]),
+            (body.front_pivot_x_m + -1.0 * left[0], body.half_track_m, body.pivot_z_m - left[1]))
+
+
 def axles(joints: dict, body: Body) -> np.ndarray:
     """The two wheel centres in the body frame, [right, left] x (x, y, z). `joints`: angle by
     joint name. The right leg's inner motor is the rear one, the left leg's the front one."""
-    out = np.zeros((2, 3))
-    for k, (side, inner_x, sign, y) in enumerate((("right", body.rear_pivot_x_m, 1.0, -body.half_track_m),
-                                                  ("left", body.front_pivot_x_m, -1.0, body.half_track_m))):
-        planar = leg_forward_kinematics(joints[f"{side}_motor_inner"], joints[f"{side}_motor_outer"], body)
-        if planar is None:
-            planar = (0.5 * body.base_m, 0.17)
-        out[k] = (inner_x + sign * planar[0], y, body.pivot_z_m - planar[1])
-    return out
+    return np.array(_axle_points(joints, body))
+
+
+def _rotation(roll, pitch, yaw):
+    """rotation() as nine floats, row by row."""
+    cr, sr, cp, sp, cy, sy = (math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch),
+                              math.cos(yaw), math.sin(yaw))
+    return (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr,
+            sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr,
+            -sp, cp * sr, cp * cr)
 
 
 def rotation(roll, pitch, yaw) -> np.ndarray:
     """Body to world, ZYX."""
-    cr, sr, cp, sp, cy, sy = (math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch),
-                              math.cos(yaw), math.sin(yaw))
-    return np.array([[cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
-                     [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
-                     [-sp, cp * sr, cp * cr]])
+    return np.array(_rotation(roll, pitch, yaw)).reshape(3, 3)
 
 
 def euler(quaternion_xyzw):
@@ -184,6 +195,27 @@ def optical_to_body(mount: Mount) -> np.ndarray:
     """Rotation taking optical-frame vectors (z along the view, x right, y down) to the body."""
     level = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
     return rotation(mount.roll_rad, mount.pitch_rad, mount.yaw_rad) @ level
+
+
+class _Work:
+    """What add_depth keeps between images of one size and intrinsics: the pixels' rays in
+    the body frame and the arrays it computes in, so that an image allocates next to
+    nothing. A row per coordinate and a column per pixel: every pass over the pixels runs
+    through contiguous memory."""
+
+    def __init__(self, key, rays, cells: int) -> None:
+        n = rays.shape[1]
+        self.key = key
+        self.rays = rays                                # [3, pixels] float32: body frame, per metre of depth
+        self.depth = np.zeros(n, dtype=np.float32)
+        self.good = np.zeros(n, dtype=bool)
+        self.mask = np.zeros(n, dtype=bool)
+        self.points = np.ones((4, n))                   # depth x ray in the body frame, and a row of ones
+        self.products = self.points[:3]
+        self.out = np.zeros((3, n))                     # per pixel: x and y in cells, height about the floor
+        self.top = np.zeros(cells * cells)              # the highest point per cell of the window
+        self.wrapped = np.concatenate([np.arange(cells)] * 2)   # [k:k + cells] is (k + 0, 1, ...) % cells
+        self.cell_row, self.cell_column = np.divmod(np.arange(cells * cells), cells)
 
 
 class HeightProfile:
@@ -205,35 +237,59 @@ class HeightProfile:
         self.time = None
         self.speed = self.yaw_rate = 0.0               # of the axle midpoint along the heading; of the body
         self._history: list[tuple] = []                # (t, x, y, z, roll, pitch, yaw) of the body origin
-        self._rays = None                              # per intrinsics
+        self._work = None                              # add_depth's rays and arrays (_Work)
+        self._grid = None                              # local_map's index arrays
+        self._fan = None                               # clear_fan's sample offsets and padded map
         self.images = 0
-        self._fit_input, self._fit = None, None
+        self._kept, self._points = None, None           # of the last image put into the map: last_points
+        self._fit = None
 
     # Poses --------------------------------------------------------------
+    #
+    # In plain floats: these run 50 times a second on two or three numbers at a time, where
+    # a numpy call costs far more than the arithmetic in it (some 10 us a call on the Pi 4).
+
+    def _frame(self, right, left):
+        """From the pose and the axles (right, left: body frame): the body's rotation (nine
+        floats, by rows), the two axles turned into the floor frame, and the body origin's
+        x and y there."""
+        r = r00, r01, r02, r10, r11, r12, r20, r21, r22 = _rotation(self.roll, self.pitch, self.yaw)
+        (ax, ay, az), (bx, by, bz) = right, left
+        mx, my, mz = 0.5 * (ax + bx), 0.5 * (ay + by), 0.5 * (az + bz)
+        return (r, (r00 * ax + r01 * ay + r02 * az, r10 * ax + r11 * ay + r12 * az, r20 * ax + r21 * ay + r22 * az),
+                (r00 * bx + r01 * by + r02 * bz, r10 * bx + r11 * by + r12 * bz, r20 * bx + r21 * by + r22 * bz),
+                self.x - (r00 * mx + r01 * my + r02 * mz), self.y - (r10 * mx + r11 * my + r12 * mz))
+
+    def _origin_floats(self):
+        """(x, y, z) of the body origin in the floor frame from the pose, the legs and the
+        floor under the wheels; then the rotation (nine floats) and the two axles there."""
+        r, right, left, x, y = self._frame(*self.axles.tolist())
+        floor_right, floor_left = self.floor.tolist()
+        radius = self.s.body.wheel_radius_m
+        return x, y, ((floor_right + radius - right[2]) + (floor_left + radius - left[2])) / 2, r, right, left
 
     def _origin(self):
-        """The body origin in the floor frame from the pose, the legs and the floor under the wheels."""
-        r = rotation(self.roll, self.pitch, self.yaw)
-        mid = r @ self.axles.mean(0)
-        z = float(np.mean(self.floor + self.s.body.wheel_radius_m - (self.axles @ r.T)[:, 2]))
-        return np.array([self.x - mid[0], self.y - mid[1], z]), r
+        """_origin_floats() as arrays: (origin [3], rotation [3, 3])."""
+        x, y, z, r, _, _ = self._origin_floats()
+        return np.array([x, y, z]), np.array(r).reshape(3, 3)
 
     def wheel_points(self):
         """Where the wheels touch the floor, [right, left] x (x, y)."""
-        origin, r = self._origin()
-        return (self.axles @ r.T)[:, :2] + origin[:2]
+        x, y, _, _, right, left = self._origin_floats()
+        return np.array([[right[0] + x, right[1] + y], [left[0] + x, left[1] + y]])
 
     def update_state(self, t: float, joints: dict, wheel_velocity, quaternion_xyzw, pitch_rate: float,
                      yaw_rate: float = 0.0) -> None:
         """One sample of the robot's state. wheel_velocity: (right, left) rad/s, positive rolling
         forward; quaternion: the IMU's body-to-world attitude; pitch_rate, yaw_rate: its gyro
         y and z, rad/s (the yaw rate is only passed on, in the odometry's twist)."""
+        s = self.s
         roll, pitch, yaw = euler(quaternion_xyzw)
         self.yaw_rate = yaw_rate
         if self.time is not None and 0.0 < t - self.time < 0.5:
             dt = t - self.time
             # The wheels turn relative to the body: add its pitch rate (as the WBC's forward speed).
-            speed = self.s.body.wheel_radius_m * (0.5 * (wheel_velocity[0] + wheel_velocity[1]) + pitch_rate)
+            speed = s.body.wheel_radius_m * (0.5 * (wheel_velocity[0] + wheel_velocity[1]) + pitch_rate)
             self.speed = speed
             heading = self.yaw + 0.5 * math.remainder(yaw - self.yaw, 2 * math.pi)
             self.x += speed * math.cos(heading) * dt
@@ -241,18 +297,28 @@ class HeightProfile:
         else:
             dt = 0.0
         self.time, self.roll, self.pitch, self.yaw = t, roll, pitch, yaw
-        self.axles = axles(joints, self.s.body)
+        axle_right, axle_left = _axle_points(joints, s.body)
+        self.axles = np.array((axle_right, axle_left))
+        _, right, left, x, y = self._frame(axle_right, axle_left)
         # The floor under each wheel: the map there when it is known, else unchanged.
-        height, known = self._floor_under(self.wheel_points(), t)
-        step = self.s.floor_rate_m_s * dt
-        self.floor = np.where(known, self.floor + np.clip(height - self.floor, -step, step), self.floor)
-        origin, _ = self._origin()
-        self._history.append((t, origin[0], origin[1], origin[2], roll, pitch, yaw))
-        while self._history and self._history[0][0] < t - self.s.history_s:
-            self._history.pop(0)
+        height, known = self._floor_under(((right[0] + x, right[1] + y), (left[0] + x, left[1] + y)), t)
+        step = s.floor_rate_m_s * dt
+        floor = self.floor.tolist()
+        for k in (0, 1):
+            if known[k]:
+                floor[k] = floor[k] + min(max(height[k] - floor[k], -step), step)
+        self.floor = np.array(floor)
+        radius = s.body.wheel_radius_m
+        z = ((floor[0] + radius - right[2]) + (floor[1] + radius - left[2])) / 2
+        history = self._history
+        history.append((t, x, y, z, roll, pitch, yaw))
+        oldest = t - s.history_s
+        while history and history[0][0] < oldest:
+            history.pop(0)
 
-    def _pose_at(self, t: float):
-        """The body origin and rotation at an earlier time, between the kept samples."""
+    def _pose_floats(self, t: float):
+        """The body origin (x, y, z) and its rotation (nine floats) at an earlier time,
+        between the kept samples."""
         h = self._history
         if not h:
             return None
@@ -264,16 +330,23 @@ class HeightProfile:
             k = next(i for i in range(1, len(h)) if h[i][0] >= t)
             a, b = h[k - 1], h[k]
         w = 0.0 if b[0] == a[0] else (t - a[0]) / (b[0] - a[0])
-        mix = lambda i: a[i] + w * (b[i] - a[i])
         yaw = a[6] + w * math.remainder(b[6] - a[6], 2 * math.pi)
-        return np.array([mix(1), mix(2), mix(3)]), rotation(mix(4), mix(5), yaw)
+        return (a[1] + w * (b[1] - a[1]), a[2] + w * (b[2] - a[2]), a[3] + w * (b[3] - a[3]),
+                _rotation(a[4] + w * (b[4] - a[4]), a[5] + w * (b[5] - a[5]), yaw))
+
+    def _pose_at(self, t: float):
+        """_pose_floats() as arrays: (origin [3], rotation [3, 3])."""
+        pose = self._pose_floats(t)
+        return None if pose is None else (np.array(pose[:3]), np.array(pose[3]).reshape(3, 3))
 
     def pose(self, offset_m=(0.0, 0.0, 0.0)):
         """The odometry: (position, (roll, pitch, yaw)) in the floor frame of the point at
         `offset_m` in the body (IMU) frame. The frame starts at the axle midpoint on the
         floor, x along the IMU's yaw zero, z up from the floor the wheels started on."""
-        origin, r = self._origin()
-        return origin + r @ np.asarray(offset_m, dtype=float), (self.roll, self.pitch, self.yaw)
+        x, y, z, (r00, r01, r02, r10, r11, r12, r20, r21, r22), _, _ = self._origin_floats()
+        a, b, c = (float(v) for v in offset_m)
+        return (np.array([x + (r00 * a + r01 * b + r02 * c), y + (r10 * a + r11 * b + r12 * c),
+                          z + (r20 * a + r21 * b + r22 * c)]), (self.roll, self.pitch, self.yaw))
 
     # Map ----------------------------------------------------------------
 
@@ -289,14 +362,25 @@ class HeightProfile:
         return self.height[a, b].astype(float), known
 
     def _floor_under(self, wheels, t):
-        """(height, known) of the floor each wheel stands on: the lowest known cell from
-        footprint_m behind the contact point to footprint_m ahead of it."""
-        heading = np.array([math.cos(self.yaw), math.sin(self.yaw)])
-        offsets = np.array([-self.s.footprint_m, 0.0, self.s.footprint_m])
-        points = wheels[:, None, :] + offsets[None, :, None] * heading[None, None, :]
-        height, known = self._lookup(points.reshape(-1, 2), t)
-        height, known = height.reshape(2, -1), known.reshape(2, -1)
-        return np.where(known, height, np.inf).min(axis=1), known.any(axis=1)
+        """(height, known) of the floor each wheel of `wheels` ((x, y) each) stands on: the
+        lowest known cell from footprint_m behind the contact point to footprint_m ahead of
+        it. What _lookup() gives for those points, read one number at a time."""
+        s = self.s
+        cell, n = s.cell_m, s.cells
+        ahead_x, ahead_y = math.cos(self.yaw), math.sin(self.yaw)
+        key_i, key_j, seen, height = self.key_i.item, self.key_j.item, self.seen.item, self.height.item
+        heights, known = [], []
+        for x, y in wheels:
+            lowest, any_known = math.inf, False
+            for offset in (-s.footprint_m, 0.0, s.footprint_m):
+                i, j = math.floor((x + offset * ahead_x) / cell), math.floor((y + offset * ahead_y) / cell)
+                a, b = i % n, j % n
+                if key_i(a, b) == i and key_j(a, b) == j and t - seen(a, b) <= s.max_age_s:
+                    any_known = True
+                    lowest = min(lowest, height(a, b))
+            heights.append(lowest)
+            known.append(any_known)
+        return heights, known
 
     def add_depth(self, t: float, depth_m: np.ndarray, fx: float, fy: float, cx: float, cy: float,
                   scale: float = 1.0) -> int:
@@ -304,86 +388,150 @@ class HeightProfile:
         metres times `scale` (a D435's 16-bit image is millimetres: scale 0.001). Returns how
         many floor cells it refreshed."""
         s = self.s
-        pose = self._pose_at(t)
+        pose = self._pose_floats(t)
         if pose is None:
             return 0
-        origin, r_body = pose
+        x, y, z, (r00, r01, r02, r10, r11, r12, r20, r21, r22) = pose
         # Only the pixels used are converted: this runs beside the control loop.
-        depth = np.asarray(depth_m)[::s.stride, ::s.stride].astype(np.float32)
-        if scale != 1.0:
-            depth *= scale
-        shape = depth.shape + (fx, fy, cx, cy)
-        if self._rays is None or self._rays[0] != shape:
-            v, u = np.mgrid[0:depth_m.shape[0]:s.stride, 0:depth_m.shape[1]:s.stride]
+        image = np.asarray(depth_m)
+        used = image[::s.stride, ::s.stride]
+        key = used.shape + (fx, fy, cx, cy)
+        w = self._work
+        if w is None or w.key != key:
+            v, u = np.mgrid[0:image.shape[0]:s.stride, 0:image.shape[1]:s.stride]
             rays = np.stack([(u - cx) / fx, (v - cy) / fy, np.ones_like(u, dtype=float)], -1)
             # Into the body frame once: optical x, y, z -> body, scaled by the depth later.
-            self._rays = (shape, (rays @ optical_to_body(s.mount).T).astype(np.float32))
+            rays = (rays @ optical_to_body(s.mount).T).astype(np.float32)
+            w = self._work = _Work(key, np.ascontiguousarray(rays.reshape(-1, 3).T), s.cells)
+        depth, good, mask = w.depth, w.good, w.mask
+        depth.reshape(used.shape)[...] = used
+        if scale != 1.0:
+            depth *= scale
         # Beyond max_range_m a point is too noisy for the map, but still shows a void.
-        good = depth > s.min_range_m
+        np.greater(depth, s.min_range_m, out=good)
         if not s.void_floor:
-            good &= depth < s.max_range_m
+            np.less(depth, s.max_range_m, out=mask)
+            good &= mask
         if not good.any():
             return 0
-        mount = np.array([s.mount.x_m, s.mount.y_m, s.mount.z_m])
-        points = (self._rays[1][good] * depth[good][:, None] + mount) @ r_body.T + origin
-        reference = float(np.mean(self.floor))
-        half = 0.5 * s.cells * s.cell_m - s.cell_m
-        centre = origin[:2] + s.window_ahead_m * r_body[:2, 0]
-        usable = np.ones(len(points), dtype=bool)
-        if s.void_floor:
-            usable = depth[good] < s.max_range_m
-            eye = mount @ r_body.T + origin
-            low = points[:, 2] < reference + s.band_m[0]
-            if low.any() and eye[2] > reference:
-                # Where the ray would have met the floor, at the band's lower end.
-                part = (eye[2] - reference) / (eye[2] - points[low, 2])
-                points[low, :2] = eye[:2] + (points[low, :2] - eye[:2]) * part[:, None]
-                points[low, 2] = reference + s.band_m[0] + 0.01
-                usable = usable | low
-        keep = (usable & (points[:, 2] > reference + s.band_m[0]) & (points[:, 2] < reference + s.band_m[1])
-                & (np.abs(points[:, 0] - centre[0]) < half) & (np.abs(points[:, 1] - centre[1]) < half))
-        points = points[keep]
-        if not len(points):
+        # Every pixel through the mount and the body pose in one product, [3, 4] x [4, pixels]
+        # (the depth times the ray is single precision, as the rays are; from there double).
+        # The rows: the point's place along x and y in cells, counted from the first cell
+        # the window reaches, and its height about the floor under the wheels (for the
+        # squares' precision). Pixels out of range ride along and are dropped with the rest
+        # below: one pass over all of them costs less than picking them out first.
+        floor_right, floor_left = self.floor.tolist()
+        reference = (floor_right + floor_left) / 2
+        cell, n = s.cell_m, s.cells
+        half = 0.5 * n * cell - cell
+        centre_x, centre_y = x + s.window_ahead_m * r00, y + s.window_ahead_m * r10
+        low_x, low_y = (centre_x - half) / cell, (centre_y - half) / cell
+        first_i, first_j = math.floor(low_x), math.floor(low_y)
+        mount = s.mount
+        eye_x = r00 * mount.x_m + r01 * mount.y_m + r02 * mount.z_m + x
+        eye_y = r10 * mount.x_m + r11 * mount.y_m + r12 * mount.z_m + y
+        eye_z = r20 * mount.x_m + r21 * mount.y_m + r22 * mount.z_m + z
+        transform = np.array(((r00 / cell, r01 / cell, r02 / cell, eye_x / cell - first_i),
+                              (r10 / cell, r11 / cell, r12 / cell, eye_y / cell - first_j),
+                              (r20, r21, r22, eye_z - reference)))
+        out = w.out
+        cell_x, cell_y, up = out
+        with np.errstate(invalid="ignore", over="ignore"):      # a pixel may hold inf or nan: it is dropped below
+            np.multiply(w.rays, depth, out=w.products)
+            np.matmul(transform, w.points, out=out)
+            if s.void_floor:
+                np.less(up, s.band_m[0], out=mask)
+                mask &= good
+                void = np.flatnonzero(mask) if eye_z > reference else ()
+                np.less(depth, s.max_range_m, out=mask)
+                good &= mask
+                if len(void):
+                    # Where the ray would have met the floor, at the band's lower end.
+                    part = (eye_z - reference) / ((eye_z - reference) - up.take(void))
+                    for row, eye in ((cell_x, eye_x / cell - first_i), (cell_y, eye_y / cell - first_j)):
+                        row[void] = eye + (row.take(void) - eye) * part
+                    up[void] = (reference + s.band_m[0] + 0.01) - reference
+                    good[void] = True
+        # In the band of heights, and in the window: n - 2 cells wide, so the cells of the
+        # points kept count 0 to n - 2 here and no two of them share a slot of the map.
+        width = 2.0 * half / cell
+        for row, low, high in ((up, s.band_m[0], s.band_m[1]), (cell_x, low_x - first_i, low_x - first_i + width),
+                               (cell_y, low_y - first_j, low_y - first_j + width)):
+            np.greater(row, low, out=mask)
+            good &= mask
+            np.less(row, high, out=mask)
+            good &= mask
+        kept = np.flatnonzero(good)
+        if not len(kept):
             return 0
-        i, j, a, b = self._slots(points[:, :2])
-        flat = a * s.cells + b
-        count = np.bincount(flat, minlength=s.cells * s.cells)
-        z = points[:, 2] - reference                 # about the floor, for the squares' precision
-        total = np.bincount(flat, weights=z, minlength=s.cells * s.cells)
-        squares = np.bincount(flat, weights=z * z, minlength=s.cells * s.cells)
-        hit = np.flatnonzero(count >= s.min_points)
+        cell_x, cell_y, up = cell_x.take(kept), cell_y.take(kept), up.take(kept)
+        flat = cell_x.astype(np.intp)
+        flat *= n
+        flat += cell_y.astype(np.intp)
+        bins = n * n
+        count = np.bincount(flat, minlength=bins)
+        total = np.bincount(flat, weights=up, minlength=bins)
+        squares = np.bincount(flat, weights=up * up, minlength=bins)
+        top = w.top
+        top.fill(-math.inf)
+        np.maximum.at(top, flat, up)
+        # From the window's cells to the map's slots: slot a holds the cell first_i + (a - first_i) % n.
+        ahead, across = w.wrapped[-first_i % n:][:n], w.wrapped[-first_j % n:][:n]
+        cells = ((ahead * n)[:, None] + across).reshape(-1)
+        hit = np.flatnonzero(count.take(cells) >= s.min_points)
         if not len(hit):
             return 0
-        mean = total[hit] / count[hit]
-        deviation = np.sqrt(np.maximum(squares[hit] / count[hit] - mean * mean, 0.0))
+        chosen = cells.take(hit)
+        number = count.take(chosen)
+        mean = total.take(chosen) / number
+        deviation = np.sqrt(np.maximum(squares.take(chosen) / number - mean * mean, 0.0))
         # Never above the cell's highest point: half floor and half plank would overshoot.
-        order = np.argsort(flat, kind="stable")
-        top = np.maximum.reduceat(z[order], np.searchsorted(flat[order], hit))
-        mean = (reference + np.minimum(mean + s.spread * deviation, top)).astype(np.float32)
-        a_hit, b_hit = hit // s.cells, hit % s.cells
-        # The floor cell each slot now stands for (the window is narrower than the slots wrap).
-        first = np.zeros(s.cells * s.cells, dtype=np.int64)
-        first[flat] = np.arange(len(flat))
-        ci, cj = i[first[hit]], j[first[hit]]
-        held = (self.key_i[a_hit, b_hit] == ci) & (self.key_j[a_hit, b_hit] == cj)
-        same = held & (t - self.seen[a_hit, b_hit] <= s.max_age_s)
+        mean = (reference + np.minimum(mean + s.spread * deviation, top.take(chosen))).astype(np.float32)
+        # The floor cell each slot now stands for.
+        ci, cj = first_i + w.cell_row.take(chosen), first_j + w.cell_column.take(chosen)
+        slot = hit
+        height, seen = self.height.reshape(-1), self.seen.reshape(-1)
+        candidate, candidate_seen = self.candidate.reshape(-1), self.candidate_seen.reshape(-1)
+        key_i, key_j = self.key_i.reshape(-1), self.key_j.reshape(-1)
+        held = (key_i.take(slot) == ci) & (key_j.take(slot) == cj)
+        seen_before = seen.take(slot)
+        same = held & (t - seen_before <= s.max_age_s)
         # A cell that is new, or that this image moves by more than confirm_m, waits for the
         # next image to say the same.
-        agrees = (held & (t - self.candidate_seen[a_hit, b_hit] <= s.confirm_s)
-                  & (np.abs(self.candidate[a_hit, b_hit] - mean) <= s.confirm_m))
-        small = same & (np.abs(self.height[a_hit, b_hit] - mean) <= s.confirm_m)
+        agrees = (held & (t - candidate_seen.take(slot) <= s.confirm_s)
+                  & (np.abs(candidate.take(slot) - mean) <= s.confirm_m))
+        small = same & (np.abs(height.take(slot) - mean) <= s.confirm_m)
         accept = small | agrees
-        self.candidate[a_hit, b_hit] = mean
-        self.candidate_seen[a_hit, b_hit] = t
+        candidate[slot] = mean
+        candidate_seen[slot] = t
         # A slot that now stands for another floor cell forgets what it held.
-        self.seen[a_hit, b_hit] = np.where(held, self.seen[a_hit, b_hit], -1e9)
-        self.key_i[a_hit, b_hit], self.key_j[a_hit, b_hit] = ci, cj
-        a_hit, b_hit, mean, same = a_hit[accept], b_hit[accept], mean[accept], same[accept]
-        self.height[a_hit, b_hit] = np.where(same, (1 - s.blend) * self.height[a_hit, b_hit] + s.blend * mean, mean)
-        self.seen[a_hit, b_hit] = t
+        seen[slot] = np.where(held, seen_before, -1e9)
+        key_i[slot], key_j[slot] = ci, cj
+        slot, mean, same = slot[accept], mean[accept], same[accept]
+        height[slot] = np.where(same, (1 - s.blend) * height.take(slot) + s.blend * mean, mean)
+        seen[slot] = t
         self.images += 1
-        self._fit_input, self._fit = (points, origin, r_body), False
-        return int(len(a_hit))
+        self._kept = (cell_x, cell_y, up, cell, first_i, first_j, reference, (x, y, z), pose[3])
+        self._points, self._fit = None, False
+        return int(len(slot))
+
+    @property
+    def last_points(self):
+        """The points [n, 3] of the last image that went into the map, in the floor frame
+        (those in the map's band and window); None before the first. Put together when
+        asked for: the map itself is built from them as they come out of add_depth, in
+        cells and about the floor."""
+        if self._points is None and self._kept is not None:
+            cell_x, cell_y, up, cell, first_i, first_j, reference = self._kept[:7]
+            self._points = np.stack([(cell_x + first_i) * cell, (cell_y + first_j) * cell, up + reference], 1)
+        return self._points
+
+    @property
+    def _fit_input(self):
+        """(last_points, the body origin [3] and rotation [3, 3] that image was placed with), or None."""
+        if self._kept is None:
+            return None
+        return self.last_points, np.array(self._kept[7]), np.array(self._kept[8]).reshape(3, 3)
 
     @property
     def last_fit(self):
@@ -391,14 +539,14 @@ class HeightProfile:
         its slopes are the mount's pitch and roll errors and its offset the height error.
         (pitch, roll, offset, points), or None. Computed when asked for, not per image."""
         if self._fit is False:
-            self._fit = self._floor_fit(*self._fit_input)
+            self._fit = self._floor_fit(self.last_points, self._kept[7], (self._kept[8][0], self._kept[8][3]))
         return self._fit
 
-    def _floor_fit(self, points, origin, r_body):
-        forward = r_body[:2, 0] / max(np.linalg.norm(r_body[:2, 0]), 1e-9)
-        left = np.array([-forward[1], forward[0]])
-        rel = points[:, :2] - origin[:2]
-        along, across = rel @ forward, rel @ left
+    def _floor_fit(self, points, origin, forward):
+        norm = max(math.hypot(forward[0], forward[1]), 1e-9)
+        ahead_x, ahead_y = forward[0] / norm, forward[1] / norm
+        rel_x, rel_y = points[:, 0] - origin[0], points[:, 1] - origin[1]
+        along, across = rel_x * ahead_x + rel_y * ahead_y, rel_y * ahead_x - rel_x * ahead_y
         z = points[:, 2] - float(np.mean(self.floor))
         use = (along > 0.6) & (along < 1.6) & (np.abs(across) < 0.4) & (np.abs(z) < 0.08)
         if use.sum() < 200:
@@ -418,36 +566,48 @@ class HeightProfile:
         s = self.s
         t = self.time if t is None else t
         n = s.cells
-        origin, r = self._origin()
-        centre = origin[:2] + s.window_ahead_m * r[:2, 0]
-        i = int(math.floor(centre[0] / s.cell_m)) - n // 2 + np.arange(n, dtype=np.int64)
-        j = int(math.floor(centre[1] / s.cell_m)) - n // 2 + np.arange(n, dtype=np.int64)
-        slot = np.ix_(i % n, j % n)
-        known = ((self.key_i[slot] == i[:, None]) & (self.key_j[slot] == j[None, :])
-                 & (t - self.seen[slot] <= s.max_age_s))
-        height = self.height[slot]
+        key = (n, s.gap_m, s.cell_m, s.step_m, s.slope)
+        if self._grid is None or self._grid[0] != key:
+            steps = np.arange(n, dtype=np.int64)
+            # The change of height that makes an obstacle of two cells, by how far apart they
+            # are; none beyond gap_m (nor from n on: that is a cell with no known cell before it).
+            gap = np.arange(2 * n)
+            step = np.where((gap >= 1) & (gap <= int(round(s.gap_m / s.cell_m))) & (gap < n),
+                            s.step_m + s.slope * s.cell_m * (gap - 1), np.inf)
+            self._grid = (key, steps[:, None], np.broadcast_to(steps, (n - 1, n)), np.concatenate([steps, steps]), step)
+        _, index, column, wrapped, step = self._grid
+        x, y, _, r, _, _ = self._origin_floats()
+        first_i = int(math.floor((x + s.window_ahead_m * r[0]) / s.cell_m)) - n // 2
+        first_j = int(math.floor((y + s.window_ahead_m * r[3]) / s.cell_m)) - n // 2
+        # Known, slot by slot: slot a stands for the window's cell first_i + (a - first_i) % n.
+        known = ((self.key_i == (first_i + wrapped[-first_i % n:][:n])[:, None])
+                 & (self.key_j == first_j + wrapped[-first_j % n:][:n]) & (t - self.seen <= s.max_age_s))
+        # Then the slots in the window's order.
+        slot = (wrapped[first_i % n:][:n] * n)[:, None] + wrapped[first_j % n:][:n]
+        known, height = known.take(slot), self.height.take(slot)
         obstacle = np.zeros((n, n), dtype=bool)
         drop = np.zeros((n, n), dtype=bool)
-        deep = float(np.mean(self.floor)) - s.drop_m
+        floor_right, floor_left = self.floor.tolist()
+        deep = (floor_right + floor_left) / 2 - s.drop_m
         # Each known cell against the known cell before it along x, then along y, when no
         # more than gap_m lies between them (a handful of array operations per axis: this
         # runs on the robot's computer).
-        index = np.arange(n)[:, None]
-        reach = int(round(s.gap_m / s.cell_m))
-        for axis in (0, 1):
-            h, k, hit, fall = (np.moveaxis(v, axis, 0) for v in (height, known, obstacle, drop))
-            before = np.maximum.accumulate(np.where(k, index, -1), axis=0)[:-1]     # for rows 1..n-1
-            gap = index[1:] - before
-            column = np.broadcast_to(np.arange(n), before.shape)
-            edge = (k[1:] & (before >= 0) & (gap <= reach)
-                    & (np.abs(h[1:] - h[np.maximum(before, 0), column]) > s.step_m + s.slope * s.cell_m * (gap - 1)))
-            hit[1:] |= edge
-            hit[before[edge], column[edge]] = True
-            down = edge & (np.minimum(h[1:], h[np.maximum(before, 0), column]) < deep)
-            fall[1:] |= down
-            fall[before[down], column[down]] = True
+        for h, k, hit, fall in ((height, known, obstacle, drop), (height.T, known.T, obstacle.T, drop.T)):
+            before = np.maximum.accumulate(np.where(k, index, -n), axis=0)[:-1]     # for rows 1..n-1; -n: none
+            other = h[before, column]
+            edge = k[1:] & (np.abs(h[1:] - other) > step.take(index[1:] - before))
+            rows, columns = np.nonzero(edge)
+            if not len(rows):
+                continue
+            first = before[rows, columns]
+            hit[rows + 1, columns] = True
+            hit[first, columns] = True
+            down = np.minimum(h[rows + 1, columns], other[rows, columns]) < deep
+            rows, columns, first = rows[down], columns[down], first[down]
+            fall[rows + 1, columns] = True
+            fall[first, columns] = True
         cells = np.where(drop, 90, np.where(obstacle, 100, np.where(known, 0, -1))).astype(np.int8)
-        return cells, (float(i[0] * s.cell_m), float(j[0] * s.cell_m))
+        return cells, (float(first_i * s.cell_m), float(first_j * s.cell_m))
 
     def clear_ahead(self, local=None, max_m: float = 2.0) -> float:
         """How far the robot can drive straight on before its track (plus
@@ -463,21 +623,34 @@ class HeightProfile:
         drops_only: the distance to the first edge of a drop, whatever stands before it."""
         s = self.s
         cells, corner = self.local_map() if local is None else local
+        n, cell = s.cells, s.cell_m
         half = s.body.half_track_m + s.corridor_margin_m
-        along = np.arange(0.5 * s.cell_m, max_m, 0.5 * s.cell_m)
-        across = np.linspace(-half, half, 2 * int(math.ceil(2 * half / s.cell_m)) + 1)
+        if self._fan is None or self._fan[0] != (max_m, half, cell, n):
+            self._fan = ((max_m, half, cell, n), np.arange(0.5 * cell, max_m, 0.5 * cell),
+                         np.linspace(-half, half, 2 * int(math.ceil(2 * half / cell)) + 1),
+                         np.zeros((n + 2, n + 2), dtype=bool))
+        _, along, across, padded = self._fan
         yaw = self.yaw + np.asarray(angles_rad, dtype=float)
-        heading = np.stack([np.cos(yaw), np.sin(yaw)], -1)                  # [angles, 2]
-        left = np.stack([-heading[:, 1], heading[:, 0]], -1)
-        points = (np.array([self.x, self.y]) + along[None, :, None, None] * heading[:, None, None, :]
-                  + across[None, None, :, None] * left[:, None, None, :])  # [angles, along, across, 2]
-        i = np.floor((points[..., 0] - corner[0]) / s.cell_m).astype(np.int64)
-        j = np.floor((points[..., 1] - corner[1]) / s.cell_m).astype(np.int64)
-        inside = (i >= 0) & (i < s.cells) & (j >= 0) & (j < s.cells)
-        blocked = np.zeros(inside.shape, dtype=bool)
-        found = cells[i[inside], j[inside]]
-        blocked[inside] = (found == 90) if drops_only else (found >= 90)
-        rows = blocked.any(2)                                               # [angles, along]
+        ahead_x, ahead_y = np.cos(yaw)[:, None], np.sin(yaw)[:, None]
+        # The corridors' points [angles, along, across], x and y apart, each to its cell from
+        # the map's corner: -1 and n are a rim of free cells, where every point off the map
+        # lands. (The sums stay in this order: standing square to the map, the points lie on
+        # the cells' edges, and the rounding decides the side.)
+        index = []
+        for position, low, ahead, left in ((self.x, corner[0], ahead_x, -ahead_y), (self.y, corner[1], ahead_y, ahead_x)):
+            p = (position + along * ahead)[:, :, None] + across * left[:, :, None]
+            p -= low
+            p /= cell
+            np.clip(p, -1.0, n + 0.5, out=p)
+            np.floor(p, out=p)
+            index.append(p)
+        flat, column = index
+        flat *= n + 2
+        flat += column
+        flat = flat.astype(np.intp)
+        flat += n + 3                                                       # the rim: one row, one column
+        (np.equal if drops_only else np.greater_equal)(cells, 90, out=padded[1:-1, 1:-1])
+        rows = padded.reshape(-1).take(flat).any(2)                         # [angles, along]
         first = np.argmax(rows, axis=1)
         return np.where(rows.any(1), along[first], float(max_m))
 

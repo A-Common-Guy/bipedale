@@ -239,7 +239,7 @@ class DemoRos:
                                       "handover_height_m": 0.17, "assist.mode": "off", "assist.stop_m": 0.3,
                                       "assist.avoid_within_m": 1.2, "assist.decel_m_s2": 0.5, "assist.cliff": False,
                                       "assist.cliff_stop_m": 0.5, "assist.follow_distance_m": 0.8,
-                                      "assist.follow_speed_m_s": 0.4}
+                                      "assist.follow_speed_m_s": 0.5, "assist.follow_back_m_s": 0.35}
         self.baseline = {node: dict(values) for node, values in self.params.items()}
         self._joy: tuple[float, dict] | None = None
 
@@ -328,7 +328,13 @@ class DemoRos:
     def _target(self) -> list | None:
         """Somebody walking ahead of the demo robot, in and out of its view."""
         t = self.robot.t()
-        return None if t % 30.0 > 22.0 else [1.0 + 0.3 * math.sin(0.5 * t), 0.35 * math.sin(0.3 * t)]
+        if t % 30.0 > 25.0:
+            return None
+        # In view, then out of it for three seconds: still told, with its age.
+        age = max(0.0, t % 30.0 - 22.0)
+        seen = t - age
+        return [1.0 + 0.3 * math.sin(0.5 * seen), 0.35 * math.sin(0.3 * seen),
+                0.0 if age else 0.15 * math.cos(0.5 * seen), age]
 
     def _clear_ahead(self) -> float:
         return self._clear()
@@ -337,7 +343,10 @@ class DemoRos:
         """What joy_teleop would report for the demo's fan with the stick held forward."""
         tuning = {k[7:]: v for k, v in self.params["/joy_teleop"].items() if k.startswith("assist.") and k != "assist.mode"}
         drop = self._clear(drops_only=True)
-        tuning.update(drop_m=None if drop >= 2.0 else round(drop, 2), following=False, target=self._target(),
+        target = self._target()
+        tuning.update(drop_m=None if drop >= 2.0 else round(drop, 2), following=False,
+                      target=target[:2] if target else None, target_speed_m_s=target[2] if target else None,
+                      target_age_s=target[3] if target else None, searching=False, back_m=None,
                       cliff_limiting=bool(tuning["cliff"]) and drop < tuning["cliff_stop_m"] + 0.3)
         mode = self.params["/joy_teleop"]["assist.mode"]
         clear = self._clear()

@@ -80,10 +80,11 @@ def test_avoid_keeps_the_side_it_chose():
 
 def test_the_hints_message():
     nan = float("nan")
-    read = assist.hints([2.0, nan, nan, 0.0, 1.5, 0.26, 2.0])
+    read = assist.hints([2.0, nan, nan, nan, nan, 0.0, 1.5, 0.26, 2.0])
     assert read.fan == [(0.0, 1.5), (0.26, 2.0)] and read.drop_m == 2.0 and read.target is None
-    assert assist.hints([0.9, 1.1, -0.2, 0.0, 1.5]).target == (1.1, -0.2)
-    for bad in ([], [2.0, nan, nan], [2.0, nan, nan, 0.0], [2.0, nan, nan, 0.0, nan], [nan, 1.0, 0.0, 0.0, 1.5]):
+    assert assist.hints([0.9, 1.1, -0.2, 0.3, 0.0, 0.0, 1.5]).target == (1.1, -0.2, 0.3, 0.0)
+    for bad in ([], [2.0, nan, nan, nan, nan], [2.0, nan, nan, nan, nan, 0.0], [2.0, nan, nan, nan, nan, 0.0, nan],
+                [nan, 1.0, 0.0, 0.0, 0.0, 0.0, 1.5], [2.0, nan, nan, 0.0, 1.5]):
         assert assist.hints(bad) is None
 
 
@@ -114,24 +115,77 @@ def test_the_cliff_guard_stops_short_of_a_drop_in_every_mode():
 def test_follow_keeps_its_distance_and_faces_the_target():
     s = assist.Settings()
     # Too far and to the left: forward and turning left, whatever the sticks say.
-    forward, yaw, state = assist.apply("off", -0.5, -1.0, hints(target=(1.4, 0.3), p0=1.4), 0.0, 1.5, follow=True)
-    assert 0.0 < forward <= s.follow_speed_m_s and yaw > 0.0 and state.following and state.target == (1.4, 0.3)
+    forward, yaw, state = assist.apply("off", -0.5, -1.0, hints(target=(1.4, 0.3, 0.0, 0.0), p0=1.4), 0.0, 1.5, follow=True)
+    assert 0.0 < forward <= s.follow_speed_m_s and yaw > 0.0 and state.following and state.target[:2] == (1.4, 0.3)
     # At its distance: standing, still turning to face it.
-    forward, yaw, _ = assist.apply("off", 0.5, 0.0, hints(target=(0.82, -0.2), p0=0.8), 0.0, 1.5, follow=True)
+    forward, yaw, _ = assist.apply("off", 0.5, 0.0, hints(target=(0.82, -0.2, 0.0, 0.0), p0=0.8), 0.0, 1.5, follow=True)
     assert forward == 0.0 and yaw < 0.0
-    # It comes closer: backing away, slowly.
-    assert assist.apply("off", 0.0, 0.0, hints(target=(0.4, 0.0), p0=0.4), 0.0, 1.5, follow=True)[0] == -s.follow_back_m_s
     # Far off to the side: turn first.
-    forward, yaw, _ = assist.apply("off", 0.0, 0.0, hints(target=(1.5, 0.9)), 0.0, 1.5, follow=True)
+    forward, yaw, _ = assist.apply("off", 0.0, 0.0, hints(target=(1.5, 0.9, 0.0, 0.0)), 0.0, 1.5, follow=True)
     assert forward == 0.0 and yaw == s.follow_yaw_rad_s
+    # Never beyond the running controller's own limits.
+    assert assist.apply("off", 0.0, 0.0, hints(target=(1.7, 0.9, 0.9, 0.0)), 0.0, 1.0, follow=True, forward_limit=0.5)[1] == 1.0
+    assert assist.apply("off", 0.0, 0.0, hints(target=(1.7, 0.0, 0.9, 0.0)), 0.0, 1.0, follow=True, forward_limit=0.5)[0] == 0.5
     # No target, or no camera: it stands, the sticks stay ignored.
-    for data, age in ((hints(), 0.0), (None, None), (hints(target=(1.4, 0.0)), 2.0)):
+    for data, age in ((hints(), 0.0), (None, None), (hints(target=(1.4, 0.0, 0.0, 0.0)), 2.0)):
         forward, yaw, state = assist.apply("avoid", 0.5, 0.7, data, age, 1.5, follow=True)
         assert (forward, yaw) == (0.0, 0.0) and state.target is None
     # The speed limits hold while following, and it does not steer around what it follows.
-    forward, yaw, state = assist.apply("avoid", 0.0, 0.0, hints(target=(1.6, 0.0), p0=0.45, m15=0.45), 0.0, 1.5, follow=True)
+    forward, yaw, state = assist.apply("avoid", 0.0, 0.0, hints(target=(1.6, 0.0, 0.0, 0.0), p0=0.45, m15=0.45), 0.0, 1.5, follow=True)
     assert 0.0 < forward < s.follow_gain_per_s * 0.8 and yaw == 0.0 and state.limiting
-    forward, _, state = assist.apply("off", 0.0, 0.0, hints(target=(1.6, 0.0), drop=0.5), 0.0, 1.5, cliff=True, follow=True)
+    forward, _, state = assist.apply("off", 0.0, 0.0, hints(target=(1.6, 0.0, 0.0, 0.0), drop=0.5), 0.0, 1.5, cliff=True, follow=True)
     assert forward == 0.0 and state.cliff_limiting
     # Released, the sticks drive again.
-    assert assist.apply("off", 0.3, 0.1, hints(target=(1.4, 0.3)), 0.0, 1.5)[:2] == (0.3, 0.1)
+    assert assist.apply("off", 0.3, 0.1, hints(target=(1.4, 0.3, 0.0, 0.0)), 0.0, 1.5)[:2] == (0.3, 0.1)
+
+
+def test_follow_keeps_pace_with_a_walker():
+    s = assist.Settings()
+    # At its distance but walking away at 0.4 m/s: the robot drives at its pace already.
+    forward, _ = assist.follow_command((s.follow_distance_m, 0.0, 0.4, 0.0), s)
+    assert abs(forward - s.follow_pace * 0.4) < 1e-9
+    # Behind and the walker fast: no more than the follow speed.
+    assert assist.follow_command((1.5, 0.0, 1.0, 0.0), s)[0] == s.follow_speed_m_s
+    # A little beyond its distance, the target coming back: it already slows down.
+    assert assist.follow_command((1.0, 0.0, -0.3, 0.0), s)[0] < assist.follow_command((1.0, 0.0, 0.0, 0.0), s)[0]
+
+
+def back(clear):
+    return assist.Hints(fan=fan() + [(math.pi, clear)], drop_m=2.0, target=None)
+
+
+def test_follow_backs_away_from_a_target_that_comes_closer():
+    s = assist.Settings()
+    # Too near, standing: it backs away, by the distance error.
+    forward, _ = assist.follow_command((0.6, 0.0, 0.0, 0.0), s)
+    assert abs(forward + s.follow_gain_per_s * 0.2) < 1e-9
+    # Walking up to the robot: as fast as it may back, and no faster.
+    assert assist.follow_command((0.5, 0.0, -0.8, 0.0), s)[0] == -s.follow_back_m_s
+    # Off to the side it still backs away (it need not face the target to make room).
+    assert assist.follow_command((0.4, 0.9, 0.0, 0.0), s)[0] < 0.0
+    # The map remembers nothing behind (the fan reads free) or has no reading: it backs blind.
+    near = (0.4, 0.0, -0.5, 0.0)
+    for behind in (back(2.0), assist.Hints(fan=fan(), drop_m=2.0, target=None)):
+        behind.target = near
+        forward, _, state = assist.apply("off", 0.0, 0.0, behind, 0.0, 1.5, follow=True)
+        assert forward == -s.follow_back_m_s and state.back_m is None and not state.limiting
+    # Something remembered 0.3 m behind: slower; at back_stop_m: it stands and lets the target come.
+    wall = back(0.3); wall.target = near
+    forward, _, state = assist.apply("off", 0.0, 0.0, wall, 0.0, 1.5, follow=True)
+    assert -s.follow_back_m_s < forward < 0.0 and state.back_m == 0.3 and state.limiting
+    wall = back(0.2); wall.target = near
+    assert assist.apply("off", 0.0, 0.0, wall, 0.0, 1.5, follow=True)[0] == 0.0
+    # The heading straight back is never one to steer to.
+    assert assist.best_heading(fan(p0=0.1) + [(math.pi, 2.0)], 0.0, s) != math.pi
+    blocked = [(a, 0.3) for a, _ in FREE] + [(math.pi, 2.0)]
+    assert assist.best_heading(blocked, 0.0, s) == 0.0
+
+
+def test_a_target_out_of_view_is_turned_to_and_waited_for():
+    s = assist.Settings()
+    # Last seen 1.2 s ago, far and to the right: no driving, turning right.
+    forward, yaw, state = assist.apply("off", 0.0, 0.0, hints(target=(1.6, -0.8, 0.0, 1.2)), 0.0, 1.5, follow=True)
+    assert forward == 0.0 and yaw == -s.follow_yaw_rad_s and state.searching
+    # Seen a moment ago: driven after as usual.
+    forward, _, state = assist.apply("off", 0.0, 0.0, hints(target=(1.6, 0.0, 0.0, 0.2)), 0.0, 1.5, follow=True)
+    assert forward > 0.0 and not state.searching

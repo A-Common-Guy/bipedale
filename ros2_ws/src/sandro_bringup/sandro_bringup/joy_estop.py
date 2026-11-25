@@ -39,6 +39,7 @@ power cut-off.
 
 from __future__ import annotations
 
+import os
 import time
 
 import rclpy
@@ -50,12 +51,28 @@ from lifecycle_msgs.msg import State
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import Joy
 from std_msgs.msg import String
 from std_srvs.srv import Trigger
 
 # An ERROR older than this (several diagnostics periods) no longer counts.
 ERROR_FRESH_S = 1.0
+# The controllers' diagnostics (50 Hz) are not delivered by the executor: the
+# newest message waits in its subscription and is picked up this often while
+# /joy arrives, and again at the moment a re-arm reads it.
+DIAGNOSTICS_PICKUP_S = 0.2
+
+
+def received_at(now, wall, source_ns, previous) -> float:
+    """When (monotonic) a message picked up at `now` arrived.
+
+    It arrived after the pick-up before, at `previous`. Its publication time
+    (`source_ns`, wall clock, against `wall`) says when in between; a clock that
+    disagrees moves the answer by no more than that interval.
+    """
+    lag = wall - source_ns * 1e-9 if source_ns else 0.0
+    return now - min(max(lag, 0.0), max(now - previous, 0.0))
 
 
 def chord_pressed(axes, chord, pressed_below) -> bool:
@@ -202,6 +219,13 @@ class JoyEstop(Node):
         self.listed: dict[str, str] = {}
         self.errors: dict[str, float] = {}
         self.diagnostics: dict[str, object] = {}
+        # No executor spins this node, so a diagnostics message wakes nothing.
+        # The launch's __node remap must not rename it too.
+        self.diagnostics_node = Node(
+            "joy_estop_diagnostics", use_global_arguments=False, enable_rosout=False,
+            start_parameter_services=False)
+        self.diagnostics_newest: dict[str, tuple[bytes, float]] = {}
+        self.diagnostics_picked = time.monotonic()
         self._watch(self.rearm_controller)
         self.hardware_timer = self.create_timer(1.0, self._poll_hardware, callback_group=group)
         self.get_logger().info(
@@ -220,16 +244,42 @@ class JoyEstop(Node):
 
     def _watch(self, name: str) -> None:
         if name and name not in self.diagnostics:
-            self.diagnostics[name] = self.create_subscription(
-                DiagnosticArray, f"/{name}/diagnostics",
-                lambda msg, name=name: self._on_diagnostics(name, msg), 10,
-                callback_group=self.group)
+            # Only the newest message matters: a queue of one, taken by hand.
+            self.diagnostics[name] = self.diagnostics_node.create_subscription(
+                DiagnosticArray, f"/{name}/diagnostics", lambda _: None, QoSProfile(depth=1),
+                raw=True)
 
-    def _on_diagnostics(self, name: str, msg: DiagnosticArray) -> None:
-        if reports_error(msg.status):
-            self.errors[name] = time.monotonic()
-        else:
-            self.errors.pop(name, None)
+    def _pick_up_diagnostics(self) -> None:
+        """Keeps each watched controller's newest diagnostics message, undecoded."""
+        now, wall = time.monotonic(), time.time()
+        for name, subscription in self.diagnostics.items():
+            try:
+                with subscription.handle:
+                    taken = subscription.handle.take_message(
+                        subscription.msg_type, subscription.raw)
+            except Exception:  # noqa: BLE001 - a failed take is no message
+                continue
+            if taken is None:
+                continue
+            raw, info = taken if isinstance(taken, tuple) else (taken, None)
+            source = info.get("source_timestamp") if isinstance(info, dict) else 0
+            self.diagnostics_newest[name] = (
+                raw, received_at(now, wall, source, self.diagnostics_picked))
+        self.diagnostics_picked = now
+
+    def _update_errors(self) -> None:
+        """self.errors as of now: when each controller's newest message reported ERROR."""
+        self._pick_up_diagnostics()
+        for name, (raw, received) in self.diagnostics_newest.items():
+            try:
+                failed = reports_error(deserialize_message(raw, DiagnosticArray).status)
+            except Exception:  # noqa: BLE001 - an unreadable message reports nothing
+                failed = False
+            if failed:
+                self.errors[name] = received
+            else:
+                self.errors.pop(name, None)
+        self.diagnostics_newest.clear()
 
     def _poll_hardware(self) -> None:
         """Until the drives have been active once in this launch (armed_once)."""
@@ -269,6 +319,9 @@ class JoyEstop(Node):
                 f"E-stop chord released. To re-arm, hold buttons {self.rearm_chord} for "
                 f"{self.rearm_hold_s:.1f} s (drives at zero torque), then again "
                 f"({self.target}).")
+        # After the stop path, never before it.
+        if not pressed and time.monotonic() - self.diagnostics_picked >= DIAGNOSTICS_PICKUP_S:
+            self._pick_up_diagnostics()
         if pressed or not buttons_held(msg.buttons, self.rearm_chord):
             self.rearm_since = None
             self.rearm_fired = False
@@ -332,6 +385,7 @@ class JoyEstop(Node):
             return
         running = controllers_to_stop(controllers)
         self.listed = {c.name: c.state for c in controllers}
+        self._update_errors()
         now = time.monotonic()
         failed = [n for n in running if now - self.errors.get(n, -1e9) < ERROR_FRESH_S]
         step = rearm_step(self.hardware_active, running, self.listed.get(self.target),
@@ -539,14 +593,31 @@ class JoyEstop(Node):
             f"CAN E-stop: {response.message}")
 
 
+def make_executor():
+    """The executor this node spins on. rclpy's default one rebuilds its wait set on every
+    wake-up, about 1 ms of a Raspberry Pi 4 core each: measured there, a node like this
+    one costs 2 to 7 times less on the events executor (rclpy.experimental, Jazzy 7.1.4
+    on). SANDRO_EXECUTOR=single in the environment takes the default one back; so does an
+    rclpy without it."""
+    if os.environ.get("SANDRO_EXECUTOR", "events") != "single":
+        try:
+            from rclpy.experimental import EventsExecutor
+            return EventsExecutor()
+        except ImportError:
+            pass
+    from rclpy.executors import SingleThreadedExecutor
+    return SingleThreadedExecutor()
+
+
 def main(args=None) -> None:
     rclpy.init(args=args)
     node = JoyEstop()
     try:
-        rclpy.spin(node)
+        rclpy.spin(node, executor=make_executor())
     except KeyboardInterrupt:
         pass
     finally:
+        node.diagnostics_node.destroy_node()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

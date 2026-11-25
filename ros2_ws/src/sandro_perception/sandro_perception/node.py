@@ -9,9 +9,11 @@ Publishes, all from height_profile.py's one estimate:
     of free straight driving) at `local_map.publish_hz`: the obstacles the camera has seen.
   - `/drive_hints` (std_msgs/Float32MultiArray) for joy_teleop's drive assist
     (sandro_bringup/assist.py reads it): [m to the nearest edge of a drop in the robot's
-    track, the range (m) and bearing (rad to the left) of the thing to follow or NaN, NaN,
-    then the free distance along several headings as pairs (rad to the left of the robot's
-    heading, m)]. With the map, and again after every depth image for the target.
+    track; the thing to follow: its range (m), bearing (rad to the left), the speed at
+    which it moves away (m/s) and how long ago it was last seen (s), or four NaN; then the
+    free distance along several headings as pairs (rad to the left of the robot's heading,
+    m; 180 degrees is straight back)]. With the map, and again after every depth image
+    for the target.
   - `~/diagnostics` twice a second, with where this node's time goes (`load_*_pct` of one
     core per part, `cpu_pct` of the whole process, `tick_hz` and `tick_gap_ms` of its
     50 Hz state timer).
@@ -26,15 +28,18 @@ library still computes it (`HeightProfile.profile()`, for sandro_rl's evaluator 
 replay tool), the robot does not.
 
 Kept light, because on the Pi it shares the computer with the 300 Hz control loop: the two
-300 Hz topics (joint states, IMU) are not given to the executor; a 50 Hz timer takes whatever
-has queued and uses the newest, so they cost no wake-up per message. On the Pi 4 a depth
-image costs about 8 ms, 15 times a second, and a state sample under 1 ms, 50 times.
+300 Hz topics (joint states, IMU) are not given to the executor; a 50 Hz timer takes the
+newest of each from a queue of one, so they cost no wake-up per message, and reads only the
+fields it uses out of the serialized message. The messages published 25 times a second are
+built once and refilled. On an idle Pi 4 a depth image costs about 5 ms, 15 times a second,
+and a state sample about 0.3 ms, 50 times (beside the running robot roughly twice that).
 """
 
 from __future__ import annotations
 
 import math
 import os
+import struct
 import time
 
 import numpy as np
@@ -49,6 +54,7 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy, qos_profile_
 from rclpy.serialization import deserialize_message
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from std_msgs.msg import Float32, Float32MultiArray
+from tf2_msgs.msg import TFMessage
 from tf2_ros import TransformBroadcaster
 
 from .follow import Follower
@@ -56,12 +62,72 @@ from .follow import Settings as FollowSettings
 from .height_profile import HeightProfile, Mount, Settings
 
 LEGS = ("right_motor_inner", "right_motor_outer", "left_motor_inner", "left_motor_outer")
+WHEELS = ("right_wheel", "left_wheel")
 STATE_HZ = 50.0     # joint states and IMU into the odometry; images are placed between samples
-SAMPLED = QoSProfile(depth=5, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
+# A queue of one: the middleware keeps the newest sample, one take a tick hands it over.
+SAMPLED = QoSProfile(depth=1, history=HistoryPolicy.KEEP_LAST, reliability=ReliabilityPolicy.BEST_EFFORT)
 
 
 def stamp_s(stamp) -> float:
     return stamp.sec + stamp.nanosec * 1e-9
+
+
+# The two fast messages, read from their serialized bytes (plain CDR after a 4-byte header:
+# every value aligned to its own size, counted from the end of that header). Decoding them
+# into message objects costs the Pi 0.2 ms a tick, mostly for the fields not used here: the
+# covariances, the efforts. Each returns None for an encoding it does not know, and the node
+# checks the first message of each topic against rclpy's own decoding.
+
+def read_joint_state(raw):
+    """(sec, nanosec, names, positions, velocities) of a serialized sensor_msgs/JointState."""
+    if raw[0] != 0 or raw[1] > 1:
+        return None
+    e = "<" if raw[1] else ">"
+    sec, nanosec, length = struct.unpack_from(e + "iII", raw, 4)
+    at = 16 + length                                 # past the frame_id
+    at += -(at - 4) % 4
+    (count,) = struct.unpack_from(e + "I", raw, at)
+    at += 4
+    names = []
+    for _ in range(count):
+        at += -(at - 4) % 4
+        (length,) = struct.unpack_from(e + "I", raw, at)
+        names.append(raw[at + 4:at + 3 + length].decode())
+        at += 4 + length
+    arrays = []
+    for _ in range(2):
+        at += -(at - 4) % 4
+        (count,) = struct.unpack_from(e + "I", raw, at)
+        at += 4
+        if count:
+            at += -(at - 4) % 8
+        arrays.append(struct.unpack_from(f"{e}{count}d", raw, at))
+        at += 8 * count
+    return sec, nanosec, names, arrays[0], arrays[1]
+
+
+def read_imu(raw):
+    """(sec, nanosec, orientation (x, y, z, w), angular velocity (x, y, z)) of a serialized
+    sensor_msgs/Imu."""
+    if raw[0] != 0 or raw[1] > 1:
+        return None
+    e = "<" if raw[1] else ">"
+    sec, nanosec, length = struct.unpack_from(e + "iII", raw, 4)
+    at = 16 + length
+    at += -(at - 4) % 8
+    # The orientation, its covariance (9), the angular velocity.
+    return sec, nanosec, struct.unpack_from(e + "4d", raw, at), struct.unpack_from(e + "3d", raw, at + 104)
+
+
+def joint_state_values(msg: JointState):
+    """What read_joint_state() gives, from the message."""
+    return msg.header.stamp.sec, msg.header.stamp.nanosec, list(msg.name), tuple(msg.position), tuple(msg.velocity)
+
+
+def imu_values(msg: Imu):
+    """What read_imu() gives, from the message."""
+    q, w = msg.orientation, msg.angular_velocity
+    return msg.header.stamp.sec, msg.header.stamp.nanosec, (q.x, q.y, q.z, q.w), (w.x, w.y, w.z)
 
 
 def quaternion(roll: float, pitch: float, yaw: float):
@@ -150,7 +216,7 @@ class HeightProfileNode(Node):
         follow = FollowSettings()
         self.follower = Follower(FollowSettings(
             gate_far_m=p("follow.gate_far_m", follow.gate_far_m), gate_half_m=p("follow.gate_half_m", follow.gate_half_m),
-            max_width_m=p("follow.max_width_m", follow.max_width_m), lost_s=p("follow.lost_s", follow.lost_s))
+            max_width_m=p("follow.max_width_m", follow.max_width_m), search_s=p("follow.search_s", follow.search_s))
         ) if p("follow.enable", True) else None
         self.hints = None               # (drop ahead, the fan's distances), as last computed with the map
         # Odometry: the pose of base_frame (base_in_imu_m: its origin in the IMU's frame, the
@@ -159,7 +225,7 @@ class HeightProfileNode(Node):
         self.base_in_imu = tuple(p("odom.base_in_imu_m", [0.027, 0.0, -0.070]))
         self.clear_max = p("local_map.clear_max_m", 2.0)
         self.fan = [math.radians(v) for v in p("local_map.fan_deg", [-60.0, -45.0, -30.0, -15.0, 0.0,
-                                                                     15.0, 30.0, 45.0, 60.0])]
+                                                                     15.0, 30.0, 45.0, 60.0, 180.0])]
         if 0.0 not in self.fan:
             self.fan.append(0.0)
         self.load = Load()
@@ -173,6 +239,7 @@ class HeightProfileNode(Node):
         self.preview_next = 0.0
         self.intrinsics = None
         self.latest = {"joints": None, "imu": None}
+        self.names, self.index = None, None             # the joint states' order, and where the six used are
         self.depth_stamps: list[float] = []
         self.refreshed = self.process_ms = self.image_age_ms = 0.0
         self.clock_warned = False
@@ -183,9 +250,11 @@ class HeightProfileNode(Node):
                                          use_global_arguments=False)
         self.sampled = {
             "joints": (self.sampler.create_subscription(JointState, p("topics.joint_states", "/joint_states"),
-                                                        lambda _: None, SAMPLED, raw=True), JointState),
+                                                        lambda _: None, SAMPLED, raw=True),
+                       JointState, read_joint_state, joint_state_values),
             "imu": (self.sampler.create_subscription(Imu, p("topics.imu", "/imu_broadcaster/imu"),
-                                                     lambda _: None, SAMPLED, raw=True), Imu)}
+                                                     lambda _: None, SAMPLED, raw=True), Imu, read_imu, imu_values)}
+        self.read_raw = {"joints": None, "imu": None}   # None: to be checked on the first message
         depth_topic = p("topics.depth", "/camera/camera/depth/image_rect_raw")
         self.create_subscription(Image, depth_topic, self.on_depth, qos_profile_sensor_data)
         self.create_subscription(CameraInfo, p("topics.camera_info", "/camera/camera/depth/camera_info"),
@@ -197,6 +266,13 @@ class HeightProfileNode(Node):
         self.map_every = max(1, round(STATE_HZ / map_hz)) if map_hz > 0.0 else 0
         self.odom = self.create_publisher(Odometry, p("topics.odom", "/odom"), 10)
         self.tf = TransformBroadcaster(self) if p("odom.publish_tf", True) else None
+        # Built once, refilled for each publication: making an Odometry (two 6 x 6
+        # covariances) and a TransformStamped costs the Pi as much as publishing them.
+        self.odom_message = Odometry()
+        self.odom_message.header.frame_id, self.odom_message.child_frame_id = self.odom_frame, self.base_frame
+        self.transform = TransformStamped()
+        self.transform.header.frame_id, self.transform.child_frame_id = self.odom_frame, self.base_frame
+        self.tf_message = TFMessage(transforms=[self.transform])
         self.local_map = self.create_publisher(OccupancyGrid, p("topics.local_map", "/local_map"), 1)
         self.clear = self.create_publisher(Float32, p("topics.clear_ahead", "/clear_ahead"), 5)
         self.drive_hints = self.create_publisher(Float32MultiArray, p("topics.drive_hints", "/drive_hints"), 5)
@@ -208,17 +284,31 @@ class HeightProfileNode(Node):
             f"the IMU, pitched {math.degrees(mount.pitch_rad):.1f} deg down")
 
     def take_latest(self, name: str):
-        subscription, kind = self.sampled[name]
-        newest = None
-        for _ in range(50):
-            with subscription.handle:
-                taken = subscription.handle.take_message(subscription.msg_type, subscription.raw)
-            if taken is None:
-                break
-            newest = taken[0] if isinstance(taken, tuple) else taken
-        if newest is not None:
-            self.latest[name] = deserialize_message(newest, kind)
-        return self.latest[name]
+        """The newest sample of a fast topic as its values (read_joint_state, read_imu); the
+        last one again when none has come since."""
+        subscription, kind, read, values_of = self.sampled[name]
+        with subscription.handle:
+            taken = subscription.handle.take_message(subscription.msg_type, subscription.raw)
+        if taken is None:
+            return self.latest[name]
+        raw = taken[0] if isinstance(taken, tuple) else taken
+        values = None
+        if self.read_raw[name] is not False:
+            try:
+                values = read(raw)
+            except (struct.error, IndexError, UnicodeDecodeError):
+                values = None
+            if self.read_raw[name] is None:
+                # The first message: the bytes must read as rclpy decodes them, or rclpy does it.
+                self.read_raw[name] = values is not None and values == values_of(deserialize_message(raw, kind))
+                if not self.read_raw[name]:
+                    self.get_logger().warn(f"{kind.__name__} messages are not in the encoding expected: decoding "
+                                           "them with rclpy (0.1 ms more per message)")
+                    values = None
+        if values is None:
+            values = values_of(deserialize_message(raw, kind))
+        self.latest[name] = values
+        return values
 
     def on_timer(self) -> None:
         started = time.perf_counter()
@@ -226,53 +316,61 @@ class HeightProfileNode(Node):
         joints, imu = self.take_latest("joints"), self.take_latest("imu")
         if joints is None or imu is None:
             return
-        try:
-            index = {name: joints.name.index(name) for name in (*LEGS, "right_wheel", "left_wheel")}
-        except ValueError:
+        sec, nanosec, names, position, velocity = joints
+        if names != self.names:
+            self.names = names
+            try:
+                self.index = [names.index(name) for name in (*LEGS, *WHEELS)]
+            except ValueError:
+                self.index = None
+        if self.index is None:
             return
-        q = imu.orientation
-        if q.w == 0.0 and q.x == 0.0 and q.y == 0.0 and q.z == 0.0:
+        _, _, (qx, qy, qz, qw), rates = imu
+        if qw == 0.0 and qx == 0.0 and qy == 0.0 and qz == 0.0:
             return
         # Take the mounting roll out of the attitude: rotate by -offset about the body's x.
         half = -0.5 * self.imu_roll_offset
         c, s = math.cos(half), math.sin(half)
-        attitude = (q.x * c + q.w * s, q.y * c + q.z * s, q.z * c - q.y * s, q.w * c - q.x * s)
+        attitude = (qx * c + qw * s, qy * c + qz * s, qz * c - qy * s, qw * c - qx * s)
+        inner_r, outer_r, inner_l, outer_l, right, left = self.index
         self.profile.update_state(
-            stamp_s(joints.header.stamp), {name: joints.position[index[name]] for name in LEGS},
-            (joints.velocity[index["right_wheel"]], joints.velocity[index["left_wheel"]]),
-            attitude, imu.angular_velocity.y, imu.angular_velocity.z)
+            sec + nanosec * 1e-9,
+            {LEGS[0]: position[inner_r], LEGS[1]: position[outer_r], LEGS[2]: position[inner_l], LEGS[3]: position[outer_l]},
+            (velocity[right], velocity[left]), attitude, rates[1], rates[2])
         self.tick += 1
         self.load.add("state", started)
         if self.odom_every and self.tick % self.odom_every == 0:
             started = time.perf_counter()
-            self.publish_odometry(joints.header.stamp, imu.angular_velocity)
+            self.publish_odometry(sec, nanosec, rates)
             self.load.add("odom", started)
         if self.map_every and self.tick % self.map_every == 0:
             started = time.perf_counter()
-            self.publish_local_map(joints.header.stamp)
+            self.publish_local_map(sec, nanosec)
             self.load.add("map", started)
 
-    def publish_odometry(self, stamp, rates) -> None:
-        position, angles = self.profile.pose(self.base_in_imu)
-        x, y, z, w = quaternion(*angles)
-        odom = Odometry()
-        odom.header.stamp, odom.header.frame_id, odom.child_frame_id = stamp, self.odom_frame, self.base_frame
+    def publish_odometry(self, sec: int, nanosec: int, rates) -> None:
+        position, (roll, pitch, yaw) = self.profile.pose(self.base_in_imu)
+        x, y, z = position.tolist()
+        odom = self.odom_message
+        odom.header.stamp.sec, odom.header.stamp.nanosec = sec, nanosec
         pose = odom.pose.pose
-        pose.position.x, pose.position.y, pose.position.z = (float(v) for v in position)
-        pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = x, y, z, w
+        pose.position.x, pose.position.y, pose.position.z = x, y, z
+        o = pose.orientation
+        o.x, o.y, o.z, o.w = quaternion(roll, pitch, yaw)
         # In the base frame: the axle midpoint's speed along the heading, the gyro's rates.
-        odom.twist.twist.linear.x = float(self.profile.speed)
-        odom.twist.twist.angular = rates
+        twist = odom.twist.twist
+        twist.linear.x = float(self.profile.speed)
+        twist.angular.x, twist.angular.y, twist.angular.z = rates
         self.odom.publish(odom)
         if self.tf is not None:
-            transform = TransformStamped()
-            transform.header, transform.child_frame_id = odom.header, self.base_frame
+            transform = self.transform
+            transform.header.stamp = odom.header.stamp
             t = transform.transform
-            t.translation.x, t.translation.y, t.translation.z = (float(v) for v in position)
-            t.rotation = pose.orientation
-            self.tf.sendTransform(transform)
+            t.translation.x, t.translation.y, t.translation.z = x, y, z
+            t.rotation = o
+            self.tf.pub_tf.publish(self.tf_message)
 
-    def publish_local_map(self, stamp) -> None:
+    def publish_local_map(self, sec: int, nanosec: int) -> None:
         local = self.profile.local_map()
         cells, corner = local
         fan = self.profile.clear_fan(self.fan, local, self.clear_max)
@@ -287,7 +385,7 @@ class HeightProfileNode(Node):
         if self.local_map.get_subscription_count() == 0:
             return
         grid = OccupancyGrid()
-        grid.header.stamp, grid.header.frame_id = stamp, self.odom_frame
+        grid.header.stamp.sec, grid.header.stamp.nanosec, grid.header.frame_id = sec, nanosec, self.odom_frame
         grid.info.resolution = float(self.profile.s.cell_m)
         grid.info.width, grid.info.height = cells.shape
         grid.info.origin.position.x, grid.info.origin.position.y = corner
@@ -304,9 +402,9 @@ class HeightProfileNode(Node):
         drop, fan = self.hints
         target = self.follower.target(self.profile.time, self.profile.x, self.profile.y, self.profile.yaw) \
             if self.follower is not None else None
-        distance, bearing = target if target is not None else (math.nan, math.nan)
+        told = [float(v) for v in target] if target is not None else [math.nan] * 4
         self.drive_hints.publish(Float32MultiArray(
-            data=[drop, float(distance), float(bearing), *[v for pair in zip(self.fan, fan) for v in pair]]))
+            data=[drop, *told, *[v for pair in zip(self.fan, fan) for v in pair]]))
 
     def on_info(self, msg: CameraInfo) -> None:
         self.intrinsics = (msg.k[0], msg.k[4], msg.k[2], msg.k[5])
@@ -333,7 +431,7 @@ class HeightProfileNode(Node):
         self.refreshed = self.profile.add_depth(stamp, depth, *self.intrinsics, scale=scale)
         if self.follower is not None and self.profile.images != images:
             # The points this image put into the map: the target's are among them.
-            self.follower.update(stamp, self.profile._fit_input[0], float(np.mean(self.profile.floor)),
+            self.follower.update(stamp, self.profile.last_points, float(np.mean(self.profile.floor)),
                                  self.profile.x, self.profile.y, self.profile.yaw)
             self.publish_hints()
         self.process_ms = 1e3 * (time.perf_counter() - started)
@@ -360,7 +458,8 @@ class HeightProfileNode(Node):
             target = self.follower.target(self.profile.time, self.profile.x, self.profile.y, self.profile.yaw) \
                 if self.follower is not None else None
             if target is not None:
-                values.update(target_range_m=target[0], target_bearing_deg=math.degrees(target[1]))
+                values.update(target_range_m=target[0], target_bearing_deg=math.degrees(target[1]),
+                              target_speed_m_s=target[2], target_age_s=target[3])
             values.update(self.map_counts)
         fit = self.profile.last_fit
         if fit is not None:
