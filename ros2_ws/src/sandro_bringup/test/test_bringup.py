@@ -339,8 +339,9 @@ class _Action:
         self.args, self.kwargs = args, kwargs
 
 
-def _expand_launch(monkeypatch, **arguments):
-    """sandro.launch.py's actions for these arguments, with recording stand-ins for launch."""
+def _expand_launch(monkeypatch, _installed=(), **arguments):
+    """sandro.launch.py's actions for these arguments, with recording stand-ins for launch.
+    _installed: further packages that are there, name to share directory."""
     module = _load(ROOT / "launch" / "sandro.launch.py")
     for name in ("Node", "LogInfo", "RegisterEventHandler", "OnProcessExit",
                  "DeclareLaunchArgument", "OpaqueFunction"):
@@ -357,7 +358,7 @@ def _expand_launch(monkeypatch, **arguments):
     monkeypatch.setattr(module, "LaunchConfiguration", Configuration)
     shares = {"sandro_bringup": str(ROOT), "sandro_description": str(ROOT.parent / "sandro_description"),
               "sandro_sim": str(ROOT.parent / "sandro_sim"), "mujoco_ros2_control": "/opt/mujoco",
-              "joy": "/opt/joy", "rviz2": "/opt/rviz2"}
+              "joy": "/opt/joy", "rviz2": "/opt/rviz2", **dict(_installed)}
     monkeypatch.setattr(module, "_package", shares.get)
     monkeypatch.setattr(module.subprocess, "check_output", lambda *a, **k: "<robot/>")
     declared = {a.args[0]: a.kwargs["default_value"] for a in module.generate_launch_description()
@@ -440,6 +441,31 @@ def test_simulation_resets_after_the_controller_spawner(monkeypatch, ros_stubs):
         (list(module.BROADCASTERS), False), (["whole_body_controller"], False)]
     handler = next(a for a in actions if type(a).__name__ == "RegisterEventHandler")
     assert handler.args[0].kwargs["target_action"] is spawners[1][2]
+
+
+def test_the_perception_node_is_the_python_one_unless_cpp_is_asked_for_and_installed(monkeypatch, ros_stubs):
+    python = {"sandro_perception": str(ROOT.parent / "sandro_perception")}
+    both = {**python, "sandro_perception_cpp": "/opt/sandro_perception_cpp"}
+
+    def started(installed, **arguments):
+        _, _, nodes, _, _, logs = _expand_launch(monkeypatch, installed, hardware="real", **arguments)
+        return [n.kwargs for n in nodes if n.kwargs["executable"] == "height_profile"], logs
+
+    # Neither argument: no perception node at all, whatever is installed.
+    assert started(both)[0] == []
+    # The default is the Python node, and the C++ one takes the same name and parameter files.
+    (default,), _ = started(both, odom="true")
+    (cpp,), logs = started(both, camera="true", perception="cpp", extra_params="/tmp/overrides.yaml")
+    assert default["package"] == "sandro_perception" and cpp["package"] == "sandro_perception_cpp"
+    assert cpp["name"] == default["name"] == "height_profile"
+    assert cpp["parameters"] == [*default["parameters"], "/tmp/overrides.yaml"]
+    assert cpp["parameters"][0].endswith("sandro_perception/config/perception.yaml")
+    assert "not installed" not in logs
+    # Asked for but not built: the Python node, and a line that says so.
+    (fallback,), logs = started(python, odom="true", perception="cpp")
+    assert fallback["package"] == "sandro_perception" and "sandro_perception_cpp is not installed" in logs
+    (other,), logs = started(both, odom="true", perception="rust")
+    assert other["package"] == "sandro_perception" and "Invalid perception='rust'" in logs
 
 
 def test_launches_list_the_health_broadcaster():

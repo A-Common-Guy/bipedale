@@ -272,6 +272,8 @@ def _setup(context):
     # odom -> base_link transform, from the wheels and the IMU: any hardware);
     # camera:=true starts the node and the D435, which adds the local obstacle
     # map.
+    # perception:=cpp starts sandro_perception_cpp's node instead of the
+    # Python one: the same name, parameters and topics.
     camera = _truth(LaunchConfiguration("camera").perform(context))
     if camera or _truth(LaunchConfiguration("odom").perform(context)):
         perception = _package("sandro_perception")
@@ -279,7 +281,17 @@ def _setup(context):
             params = [os.path.join(perception, "config", "perception.yaml")]
             if extra_params:
                 params.append(extra_params)
-            actions.append(Node(package="sandro_perception", executable="height_profile",
+            kind = LaunchConfiguration("perception").perform(context)
+            node_package = "sandro_perception"
+            if kind == "cpp" and _package("sandro_perception_cpp"):
+                node_package = "sandro_perception_cpp"
+            elif kind == "cpp":
+                actions.append(LogInfo(msg="sandro_perception_cpp is not installed; the Python "
+                                           "perception node runs instead."))
+            elif kind != "python":
+                actions.append(LogInfo(msg=f"Invalid perception='{kind}'; expected python or cpp. "
+                                           "The Python perception node runs."))
+            actions.append(Node(package=node_package, executable="height_profile",
                                 name="height_profile", parameters=params, output="screen"))
             if camera and hardware == "real":
                 actions.append(Node(package="realsense2_camera", executable="realsense2_camera_node",
@@ -342,6 +354,12 @@ def generate_launch_description():
             "odom", default_value="false",
             description="start the odometry (/odom and the odom -> base_link transform, from the "
                         "wheels and the IMU; sandro_perception). camera:=true includes it",
+        ),
+        DeclareLaunchArgument(
+            "perception", default_value="python",
+            description="which height_profile node camera:=true / odom:=true start: python "
+                        "(sandro_perception) or cpp (sandro_perception_cpp, the same node in C++; "
+                        "the Python one runs if it is not installed)",
         ),
         DeclareLaunchArgument("teleop", default_value="true"),
         DeclareLaunchArgument("rviz", default_value="true"),

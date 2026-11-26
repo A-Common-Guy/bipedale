@@ -130,6 +130,70 @@ then gives the plane through the floor it sees 0.6-1.6 m ahead:
 Half a degree of pitch is 1 cm at 1.3 m, as much as a third of a plank: do
 this once after every change to the bracket.
 
+## The C++ node
+
+`sandro_perception_cpp` is the same node in C++ (rclcpp, Eigen), for the Pi's
+sake: same name (`height_profile`), parameters (`config/perception.yaml` and
+the overrides apply unchanged), topics, messages, QoS and diagnostics keys.
+The Python node stays the default and `height_profile.py` the definition.
+
+```bash
+ros2 launch sandro_bringup sandro.launch.py hardware:=real camera:=true perception:=cpp ...
+ros2 launch sandro_perception camera.launch.py perception:=cpp
+```
+
+`perception:=python` is the default; `cpp` falls back to the Python node, with
+a log line, when `sandro_perception_cpp` is not installed. The node is also a
+component (`sandro_perception::HeightProfileNode`), so it can later share a
+process with the camera driver.
+
+- **Ported:** the state update and odometry, `add_depth` with the void floor,
+  `local_map` with the drops, `clear_fan` in both modes, the pose, the floor
+  fit, the points kept for the follower, `follow.py`, and all of `node.py`
+  (`~/depth_preview` and the load figures included).
+- **Not ported:** `HeightProfile.profile()`, the old terrain profile, which the
+  robot no longer publishes; `sandro_rl`'s evaluator, `replay_profile.py` and
+  the tests keep using the Python core.
+- **Differs:** the two 300 Hz topics are taken by rclcpp (a queue of one in a
+  callback group no executor spins, one take per 50 Hz tick) instead of being
+  read from the serialized bytes; the transform goes out on a plain `/tf`
+  publisher (the same QoS as tf2_ros); the floor fit is solved by the normal
+  equations instead of numpy's SVD (the same to 1e-12);
+  `SANDRO_EXECUTOR=events` takes rclcpp's events executor, the default is the
+  single-threaded one (no difference measured).
+
+**Parity.** `sandro_perception_cpp/test/test_parity.py` (run by `colcon test`)
+drives the Python core with this package's own rendered-depth harness (flat
+floor, plank, boxes, the 12 cm platform, the table edge with and without
+`void_floor`, a rocking body with noise and late images, turning, driving
+backwards, 16-bit images, images with holes, another mount and other
+settings, legs walking for the follower: 25 scenarios), replays the same
+state samples and images through the C++ core (`replay`, a small tool in the
+package) and compares the map's slots, `local_map`, `clear_fan`, the pose,
+the kept points and the follower's target at every fourth image. On the
+development image (x86-64) the two give the same bits everywhere except the
+floor fit (5e-14); the test asks for exactly that there, and for the same
+cells and heights within 1e-5 m elsewhere. The C++ is compiled with
+`-ffp-contract=off` for this: with fused multiply-adds the heights move by up
+to 3e-8 m and `clear_fan` by one 2 cm sample where the robot stands square to
+the grid. Not checked on the Pi, where numpy's BLAS may fuse the sums of the
+one matrix product in `add_depth`.
+
+**Cost** on the development laptop (`tools/benchmark.py`, per call; the Pi
+has not been measured):
+
+| call | Python | C++ |
+| --- | --- | --- |
+| state update (50 Hz) | 19 us | 0.3 us |
+| depth image (15 Hz) | 740 us | 156 us |
+| follower (15 Hz) | 430 us | 93 us |
+| local map (5 Hz) | 210 us | 27 us |
+| fan and drop (5 Hz) | 300 us | 86 us |
+
+As a node under 300 Hz joint states and IMU and 15 Hz images, same feed:
+7.3-7.7 % of one laptop core in Python, 2.4-2.9 % in C++ (of which about
+1.2 % is the estimator and publishing, the rest the middleware receiving).
+
 ## Not yet
 
 - The camera is in the simulation model (`d435_depth`, a MuJoCo camera with
