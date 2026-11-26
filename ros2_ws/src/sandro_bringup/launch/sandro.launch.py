@@ -272,8 +272,8 @@ def _setup(context):
     # odom -> base_link transform, from the wheels and the IMU: any hardware);
     # camera:=true starts the node and the D435, which adds the local obstacle
     # map.
-    # perception:=cpp starts sandro_perception_cpp's node instead of the
-    # Python one: the same name, parameters and topics.
+    # The node is sandro_perception_cpp's; perception:=python starts the
+    # Python one instead: the same name, parameters and topics.
     camera = _truth(LaunchConfiguration("camera").perform(context))
     if camera or _truth(LaunchConfiguration("odom").perform(context)):
         perception = _package("sandro_perception")
@@ -356,10 +356,10 @@ def generate_launch_description():
                         "wheels and the IMU; sandro_perception). camera:=true includes it",
         ),
         DeclareLaunchArgument(
-            "perception", default_value="python",
-            description="which height_profile node camera:=true / odom:=true start: python "
-                        "(sandro_perception) or cpp (sandro_perception_cpp, the same node in C++; "
-                        "the Python one runs if it is not installed)",
+            "perception", default_value="cpp",
+            description="which height_profile node camera:=true / odom:=true start: cpp "
+                        "(sandro_perception_cpp; the Python one runs if it is not installed) or "
+                        "python (sandro_perception, the same node in Python)",
         ),
         DeclareLaunchArgument("teleop", default_value="true"),
         DeclareLaunchArgument("rviz", default_value="true"),

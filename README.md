@@ -17,7 +17,7 @@ The image builds five local packages: `sandro_description`, `sandro_hardware`,
 `sandro_controllers`, `sandro_sim` (latency and drive emulation for MuJoCo) and
 `sandro_bringup`; and with them `sandro_gui` (the control panel),
 `sandro_perception` and `sandro_perception_cpp` (odometry and the local map,
-in Python and in C++: `perception:=cpp`). It pins the maintained
+in Python and in C++; the C++ node runs unless `perception:=python`). It pins the maintained
 `ros-controls/mujoco_ros2_control` source because a Jazzy binary is not
 available in the configured apt repository.
 

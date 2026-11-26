@@ -135,15 +135,15 @@ this once after every change to the bracket.
 `sandro_perception_cpp` is the same node in C++ (rclcpp, Eigen), for the Pi's
 sake: same name (`height_profile`), parameters (`config/perception.yaml` and
 the overrides apply unchanged), topics, messages, QoS and diagnostics keys.
-The Python node stays the default and `height_profile.py` the definition.
+It is the node the launches start; `height_profile.py` stays the definition.
 
 ```bash
-ros2 launch sandro_bringup sandro.launch.py hardware:=real camera:=true perception:=cpp ...
-ros2 launch sandro_perception camera.launch.py perception:=cpp
+ros2 launch sandro_bringup sandro.launch.py hardware:=real camera:=true perception:=python ...
+ros2 launch sandro_perception camera.launch.py perception:=python
 ```
 
-`perception:=python` is the default; `cpp` falls back to the Python node, with
-a log line, when `sandro_perception_cpp` is not installed. The node is also a
+`perception:=cpp` is the default and `python` selects the Python node, as
+above; `cpp` falls back to the Python node, with a log line, when `sandro_perception_cpp` is not installed. The node is also a
 component (`sandro_perception::HeightProfileNode`), so it can later share a
 process with the camera driver.
 

@@ -1,7 +1,7 @@
 # sandro_perception_cpp
 
 `sandro_perception`'s `height_profile` node in C++: the same node name,
-parameters, topics and messages, started with `perception:=cpp`. What is
+parameters, topics and messages, the one the launches start (`perception:=python` for the original). What is
 ported, how it is held against the Python original and what it costs:
 `../sandro_perception/README.md`, "The C++ node".
 

@@ -1,11 +1,11 @@
 """The depth camera with the odometry and the local map, beside whatever stack is running.
 
-    ros2 launch sandro_perception camera.launch.py [driver:=false] [extra_params:=FILE] [perception:=cpp]
+    ros2 launch sandro_perception camera.launch.py [driver:=false] [extra_params:=FILE] [perception:=python]
 
 driver:=false starts only the height_profile node (a bag or a simulated camera supplies the
 depth). extra_params: a parameter file applied on top, e.g. the robot overrides.
-perception:=cpp starts sandro_perception_cpp's node, the same one in C++, with the same
-parameters; the Python one runs if that package is not installed.
+The node is sandro_perception_cpp's, the same one in C++ with the same parameters;
+perception:=python starts this package's, which also runs if that one is not installed.
 """
 
 import os
@@ -52,8 +52,8 @@ def generate_launch_description():
         DeclareLaunchArgument("driver", default_value="true",
                               description="start realsense2_camera (false: depth comes from elsewhere)"),
         DeclareLaunchArgument("extra_params", default_value=""),
-        DeclareLaunchArgument("perception", default_value="python",
-                              description="the height_profile node: python (this package) or cpp "
-                                          "(sandro_perception_cpp)"),
+        DeclareLaunchArgument("perception", default_value="cpp",
+                              description="the height_profile node: cpp (sandro_perception_cpp) or python "
+                                          "(this package)"),
         OpaqueFunction(function=_setup),
     ])

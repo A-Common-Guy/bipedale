@@ -443,7 +443,7 @@ def test_simulation_resets_after_the_controller_spawner(monkeypatch, ros_stubs):
     assert handler.args[0].kwargs["target_action"] is spawners[1][2]
 
 
-def test_the_perception_node_is_the_python_one_unless_cpp_is_asked_for_and_installed(monkeypatch, ros_stubs):
+def test_the_perception_node_is_the_cpp_one_unless_python_is_asked_for_or_it_is_not_installed(monkeypatch, ros_stubs):
     python = {"sandro_perception": str(ROOT.parent / "sandro_perception")}
     both = {**python, "sandro_perception_cpp": "/opt/sandro_perception_cpp"}
 
@@ -453,16 +453,17 @@ def test_the_perception_node_is_the_python_one_unless_cpp_is_asked_for_and_insta
 
     # Neither argument: no perception node at all, whatever is installed.
     assert started(both)[0] == []
-    # The default is the Python node, and the C++ one takes the same name and parameter files.
-    (default,), _ = started(both, odom="true")
-    (cpp,), logs = started(both, camera="true", perception="cpp", extra_params="/tmp/overrides.yaml")
+    # The default is the C++ node, and it takes the Python one's name and parameter files.
+    (default,), _ = started(both, odom="true", perception="python")
+    (cpp,), logs = started(both, camera="true", extra_params="/tmp/overrides.yaml")
+    assert started(both, odom="true", perception="cpp")[0][0]["package"] == "sandro_perception_cpp"
     assert default["package"] == "sandro_perception" and cpp["package"] == "sandro_perception_cpp"
     assert cpp["name"] == default["name"] == "height_profile"
     assert cpp["parameters"] == [*default["parameters"], "/tmp/overrides.yaml"]
     assert cpp["parameters"][0].endswith("sandro_perception/config/perception.yaml")
     assert "not installed" not in logs
     # Asked for but not built: the Python node, and a line that says so.
-    (fallback,), logs = started(python, odom="true", perception="cpp")
+    (fallback,), logs = started(python, odom="true")
     assert fallback["package"] == "sandro_perception" and "sandro_perception_cpp is not installed" in logs
     (other,), logs = started(both, odom="true", perception="rust")
     assert other["package"] == "sandro_perception" and "Invalid perception='rust'" in logs
