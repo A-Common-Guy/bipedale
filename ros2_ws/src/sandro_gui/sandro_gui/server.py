@@ -211,6 +211,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"fast": json.loads(fast), "slow": json.loads(slow)})
             if path == "/api/map":
                 return self._json({"map": self.panel.local_map()})
+            if path in ("/api/camera", "/api/camera.jpg", "/api/camera.mjpg"):
+                return self._camera(path)
             if path == "/api/logs":
                 return self._json(self.panel.log.since(int(query.get("after", 0)),
                                                         int(query.get("limit", 2000))))
@@ -293,6 +295,45 @@ class Handler(BaseHTTPRequestHandler):
             if hasattr(error, "running"):
                 payload["conflict"] = error.running
             return self._json(payload, getattr(error, "http_status", 500))
+
+    def _camera(self, path: str) -> None:
+        """The preview camera: its state, one JPEG, or pictures until the browser leaves.
+
+        Each watcher is a viewer of panel.camera, which streams only while it has one.
+        """
+        camera = getattr(self.panel, "camera", None)
+        if camera is None:
+            return self._json({"error": "this panel has no preview camera"}, 404)
+        if path == "/api/camera":
+            return self._json(camera.status())
+        if self.command == "HEAD":
+            return self._send(200, b"", "image/jpeg", {"Cache-Control": "no-store"})
+        from .camera import CameraError
+        seq = camera.attach()
+        try:
+            try:
+                seq, frame = camera.next(seq, camera.start_timeout_s + 2.0)
+            except CameraError as error:
+                return self._json({"error": str(error)}, 503)
+            if frame is None:
+                return self._json({"error": "no picture from the camera"}, 503)
+            if path == "/api/camera.jpg":
+                return self._send(200, frame, "image/jpeg", {"Cache-Control": "no-store"})
+            self.connection.settimeout(10.0)   # a browser that stopped reading is not a viewer
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            while frame is not None:
+                self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                 + str(len(frame)).encode() + b"\r\n\r\n" + frame + b"\r\n")
+                self.wfile.flush()
+                seq, frame = camera.next(seq, 5.0)
+        except (CameraError, OSError):
+            return
+        finally:
+            camera.detach()
 
     def _stream(self, after: int) -> None:
         # One deflate stream per connection, flushed at every event: the

@@ -35,6 +35,15 @@ can:
   # before any ROS call: it works with no launch and no DDS. Nothing else is sent.
   estop: true
 
+# The preview camera on the Overview page: the Pi camera on the CSI connector.
+# sandro-camera.service on the Pi's host (deploy/pi/pi camera) serves MJPEG on
+# this port and runs the sensor only while the panel is connected, which is
+# only while a browser shows the preview. Resolution and rate are in that unit.
+camera:
+  enabled: true
+  host: 127.0.0.1
+  port: 8554
+
 robot:
   hardware_component: SandroSystem
   imu_component: SandroImu

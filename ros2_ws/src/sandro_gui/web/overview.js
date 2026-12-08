@@ -2,6 +2,7 @@
 
 import { $, h, replace, dot, badge, num, signed, deg, hz, age, clock, euler, JOINTS, SHORT } from "./util.js";
 import { MapView } from "./mapview.js";
+import * as camera from "./camera.js";
 import { RobotView } from "./robot3d.js";
 
 let ctx, view;
@@ -412,6 +413,7 @@ export function init(context) {
   $("#assist-tuning").insertBefore(h("label", { class: "check", title: "In every mode, Off too: the robot stops Cliff stop short of the edge of a drop in its track (a stair down, a kerb, a table's edge)." },
     cliffBox, "Cliff guard: stop before a drop"), $("#assist-cliff_stop_m").previousSibling);
   setInterval(pollMap, 400);
+  camera.init(ctx);
   $("#problems-clear").addEventListener("click", () => ctx.act("problems/clear", {}, false));
   ctx.on("fast", onFast);
   ctx.on("slow", onSlow);
@@ -419,10 +421,12 @@ export function init(context) {
 
 export function show() {
   visible = true;
+  camera.show();
   view?.setVisible(true);
 }
 
 export function hide() {
   visible = false;
+  camera.hide();
   view?.setVisible(false);
 }

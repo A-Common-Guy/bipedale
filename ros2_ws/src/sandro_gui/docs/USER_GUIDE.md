@@ -193,6 +193,18 @@ Every launch's output is kept on the Pi in `~/sandro/gui_runs/run-*.log`
 (Run → Log → Past runs), the last 30 runs and at most 200 MB, so a run can be
 read after the fact. Its first lines name the commit it ran.
 
+## Camera preview
+
+The Overview's **Camera** panel shows the Pi camera on the robot (the one on
+the camera connector, not the depth camera): **Show** starts it, **Rotate**
+turns the picture a quarter for a camera mounted on its side. Both are
+remembered by the browser. It is a small picture on purpose, 640x480 at
+10 pictures a second, and it costs the robot nothing while it is off: the
+sensor runs only while the preview is on screen (the Overview shown, the tab
+visible) and stops a few seconds after. It needs no stack. "No picture" names
+the reason; usually `sandro-camera.service` is not installed on the Pi
+(`deploy/pi/pi camera install`, see `deploy/pi/README.md`).
+
 ## Perception
 
 Odometry, the map of what the camera sees and the free distance ahead start

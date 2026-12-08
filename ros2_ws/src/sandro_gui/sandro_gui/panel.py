@@ -360,6 +360,7 @@ class Panel:
         self.ros = sources.get("ros")
         self.software = sources.get("software")
         self.sysid = sources.get("sysid")
+        self.camera = sources.get("camera")
         self.expect = cfg.get("expect", {})
         robot = cfg.get("robot", {})
         self.component = robot.get("hardware_component", "SandroSystem")
@@ -452,6 +453,7 @@ class Panel:
             "software": {"boot": self.software.boot, "panel": self.software.panel}
             if self.software else None,
             "sysid": self.sysid is not None,
+            "camera": self.camera is not None,
             "touch": {"max_speed": self.touch.max_speed, "timeout_s": self.touch.timeout_s,
                       "routines": [r.describe() for r in self.touch.routines.values()]}
             if self.touch else None,

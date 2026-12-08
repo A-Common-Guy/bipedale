@@ -127,6 +127,10 @@ def main(argv: list[str] | None = None) -> None:
     sources["sysid"] = Sysid(cwd, log, paths["tools"], cfg.get("sysid", {}),
                              runner=demo_runner if args.demo else None)
 
+    if cfg.get("camera", {}).get("enabled", True):
+        from .camera import Camera
+        sources["camera"] = Camera(cfg.get("camera"))
+
     from .panel import Panel
     from .server import serve
     panel = Panel(cfg, {k: str(v) if isinstance(v, Path) else v for k, v in paths.items()},

@@ -1,0 +1,28 @@
+[Unit]
+Description=Sandro preview camera: the Pi camera as MJPEG for the panel, only while it is watched
+# rpicam-vid waits for the panel (sandro_gui/camera.py) on a local port with the
+# sensor off. Once the panel connects it streams; when the panel leaves it exits
+# and is started again, waiting. Kept away from the control loop: lowest
+# priority, never on core 3 (the controller manager's FIFO thread), and the
+# JPEGs come from the Pi's hardware encoder.
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+SupplementaryGroups=video
+ExecStart=/usr/bin/rpicam-vid -n -v 0 -t 0 --codec mjpeg --width 640 --height 480 --framerate 10 --quality 50 --flush --listen -o tcp://127.0.0.1:8554
+Restart=always
+RestartSec=1
+Nice=19
+CPUAffinity=0-2
+IOSchedulingClass=idle
+# It ends with an abort when the viewer leaves: no core file, no noise.
+LimitCORE=0
+# rpicam-vid listens on every interface whatever address it is given: only the
+# Pi itself (the panel, in its host-network container) may connect.
+IPAddressDeny=any
+IPAddressAllow=localhost
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

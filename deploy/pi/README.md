@@ -132,6 +132,25 @@ dtoverlay=spi6-1cs
 dtoverlay=mcp2515-can0,oscillator=16000000,interrupt=23
 ```
 
+## Preview camera (Pi camera on the CSI connector)
+
+`deploy/pi/pi camera install` (once, asks for sudo; `pi setup` does it too) installs
+`sandro-camera.service` on the Pi's host; `deploy/pi/pi camera` shows whether the camera
+is detected and the streamer waits, `camera log` its journal. The panel's Overview shows
+the picture (`sandro_gui/camera.py`, `GET /api/camera.mjpg`, `/api/camera.jpg`,
+`/api/camera`).
+
+* The streamer is `rpicam-vid --listen` on port 8554, on the host because rpicam-apps and
+  the sensor tuning live there, not in the container. It waits with the sensor off; the
+  panel connects only while a browser shows the preview, and when it disconnects the
+  process exits and systemd starts it waiting again.
+* It is kept out of the control loop's way: `Nice=19`, `CPUAffinity=0-2` (core 3 is the
+  controller manager's), JPEGs from the hardware encoder. Measured with the stack idle:
+  640x480 at 10 pictures/s takes about 5 % of one core for the streamer and the Pi stays
+  98 % idle; not yet measured with the robot balancing.
+* Resolution, rate and quality are the `ExecStart` line of the unit (the OV5647 also has
+  1296x972 and 1920x1080 modes); `--rotation 180` or `--hflip/--vflip` go there too.
+
 ## Tools
 
 * `deploy/pi/tools/bno085_spi_probe.py` is a dependency-light stand-alone BNO085 test

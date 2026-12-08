@@ -11,6 +11,7 @@
 #   deploy/pi/pi shell [cmd...]   shell (or one command) inside the robot container
 #   deploy/pi/pi can [args]       candump on can0 (default: all frames, timestamped)
 #   deploy/pi/pi gui [restart|log] the control panel on http://<pi>:8080 (sandro_gui)
+#   deploy/pi/pi camera [install|log] the preview camera's streamer on the Pi (sandro-camera.service)
 #   deploy/pi/pi imu-cal [--clear] re-calibrate the BNO085 and save it in its flash (stack stopped)
 #   deploy/pi/pi status           container, CAN, SPI and CPU state at a glance
 #   deploy/pi/pi reset            recreate the container (after editing the Dockerfile/flags)
@@ -360,6 +361,44 @@ cmd_reset() {
   ensure_container
 }
 
+# The preview camera (the Pi camera on the CSI connector) is served from the host,
+# where rpicam-apps and the camera's tuning live; the panel in the container reads
+# it on 127.0.0.1:8554 (sandro_gui/camera.py). Runs inside a sudo-capable script.
+CAMERA_INSTALL="command -v rpicam-vid >/dev/null || sudo apt-get install -y rpicam-apps-lite
+    sed \"s/@USER@/\$USER/\" ~/$DIR/docker/sandro-camera.service | sudo tee /etc/systemd/system/sandro-camera.service >/dev/null
+    sudo systemctl daemon-reload
+    sudo systemctl enable sandro-camera.service
+    sudo systemctl restart sandro-camera.service"
+
+cmd_camera() {
+  case "${1:-status}" in
+    status)
+      remote "
+        echo '== camera';   rpicam-hello --list-cameras 2>&1 | sed -n '3p' | grep . || echo 'none detected (cable, camera_auto_detect=1 in config.txt)'
+        echo '== streamer'; systemctl is-active sandro-camera.service 2>/dev/null | grep -qx active \\
+          && echo 'waiting on 127.0.0.1:8554 (sensor on only while the panel shows the preview)' \\
+          || echo 'not installed or not running: deploy/pi/pi camera install'
+      " ;;
+    install)
+      remote "mkdir -p ~/$DIR/docker"
+      rsync -az -e "ssh ${SSH_OPTS[*]}" "$HERE/sandro-camera.service" "$PI:$DIR/docker/"
+      local script="set -e
+        ${PI_SUDO_PASS:+read -r PW; sudo() { command sudo -S -p '' \"\$@\" <<<\"\$PW\"; }}
+        $CAMERA_INSTALL
+        systemctl is-active sandro-camera.service"
+      if [ -n "${PI_SUDO_PASS:-}" ]; then
+        printf '%s\n' "$PI_SUDO_PASS" | remote "$script"
+      else
+        remote_tty "$script"
+      fi ;;
+    log)
+      remote_tty "journalctl -u sandro-camera.service -n 60 -f" ;;
+    *)
+      echo "usage: deploy/pi/pi camera [status|install|log]" >&2
+      exit 2 ;;
+  esac
+}
+
 cmd_setup() {
   if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$PI" true 2>/dev/null; then
     echo "Installing your SSH key on the Pi (asks for its password once)..."
@@ -373,7 +412,8 @@ cmd_setup() {
   # Copy the provisioning inputs, then run everything privileged in one sudo session.
   remote "mkdir -p ~/$DIR/docker ~/$DIR/ros2_ws/src"
   rsync -az -e "ssh ${SSH_OPTS[*]}" \
-    "$HERE/Dockerfile" "$HERE/panel.sh" "$HERE/can0.service" "$HERE/sandro-perf.service" "$PI:$DIR/docker/"
+    "$HERE/Dockerfile" "$HERE/panel.sh" "$HERE/can0.service" "$HERE/sandro-perf.service" \
+    "$HERE/sandro-camera.service" "$PI:$DIR/docker/"
   # PI_SUDO_PASS lets this run without a terminal; otherwise sudo prompts as usual.
   local script="set -e
     ${PI_SUDO_PASS:+read -r PW; sudo() { command sudo -S -p '' \"\$@\" <<<\"\$PW\"; }}
@@ -385,6 +425,7 @@ cmd_setup() {
     sudo systemctl daemon-reload
     sudo systemctl enable can0.service sandro-perf.service
     sudo systemctl restart can0.service sandro-perf.service
+    $CAMERA_INSTALL
     changed=0
     for line in ${cfg[*]@Q}; do
       grep -qxF \"\$line\" /boot/firmware/config.txt || { echo \"\$line\" | sudo tee -a /boot/firmware/config.txt >/dev/null; changed=1; }
@@ -404,7 +445,7 @@ cmd_setup() {
 cmd=${1:-help}
 shift || true
 case "$cmd" in
-  setup|sync|build|launch|push|deploy|sysid|shell|can|gui|status|reset) "cmd_$cmd" "$@" ;;
+  setup|sync|build|launch|push|deploy|sysid|shell|can|gui|camera|status|reset) "cmd_$cmd" "$@" ;;
   imu-cal) cmd_imu_cal "$@" ;;
-  *) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

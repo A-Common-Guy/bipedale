@@ -399,6 +399,13 @@ dialog label.check { margin-top: 10px; color: var(--muted); }
   .log-level, .log-source { display: none; }
 }
 
+/* Overview: the preview camera (the Pi camera, sandro_gui/camera.py) */
+.camera-view { display: flex; justify-content: flex-start; }
+.camera-frame { display: flex; align-items: center; justify-content: center; overflow: hidden; background: var(--well); border: 1px solid var(--line); border-radius: 4px; width: min(100%, 400px); aspect-ratio: 4 / 3; }
+.camera-frame.turned { aspect-ratio: 3 / 4; width: min(100%, 300px); }
+.camera-frame img { display: block; width: 100%; }
+.camera-frame.turned img { width: 133.34%; max-width: none; }
+
 /* Overview: the map, the odometry and the camera (sandro_perception) */
 .perception { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(250px, 1fr); gap: 14px; align-items: start; }
 .map-wrap { min-width: 0; }
