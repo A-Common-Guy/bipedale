@@ -151,6 +151,30 @@ the picture (`sandro_gui/camera.py`, `GET /api/camera.mjpg`, `/api/camera.jpg`,
 * Resolution, rate and quality are the `ExecStart` line of the unit (the OV5647 also has
   1296x972 and 1920x1080 modes); `--rotation 180` or `--hflip/--vflip` go there too.
 
+## Who in view is "me" (the Pi camera's recognition service)
+
+`deploy/pi/who/who.py` runs on the Pi's host and owns the Pi camera in place of
+`sandro-camera.service`: it serves the panel's preview on the same port (8554) and,
+while the panel switches it on, finds the people in the picture (NanoDet-Plus, ncnn),
+describes each (an OSNet x0.25 embedding trained on MSMT17, and the torso's colours)
+and scores them against the person enrolled (`identity.py`). One is "me" when the
+score is above `--accept` and `--margin` above everybody else in view; the boxes and
+scores are drawn into the preview. Control and status are on `127.0.0.1:8555`
+(`sandro_gui/who.py` is the panel's side). The enrolment is kept in
+`~/sandro/who-me.npz`.
+
+`deploy/pi/pi who start` copies it over and starts it without sudo, until the next
+reboot; `who install` (sudo) makes it a system unit and retires `sandro-camera.service`;
+`who` shows what it sees, `who log` its journal. The first start makes
+`~/sandro/who/venv` from PyPI (ncnn, onnxruntime, opencv-python-headless; picamera2 is
+the host's). The two networks are in `deploy/pi/who/models` (3 MB).
+
+Measured on the Pi 4 with the stack stopped, one inference thread on cores 0-2: the
+detector 110-130 ms, a description 31 ms, 5 pictures a second and about one core with
+nobody in view; nothing while it is switched off and nobody watches. Not measured with
+the robot balancing. It does not steer the robot yet: `follow` still drives after what
+the depth camera tracks.
+
 ## The robot's own Wi-Fi (a phone away from home)
 
 The Pi runs NetworkManager (Debian 13, profiles through netplan). `deploy/pi/pi wifi

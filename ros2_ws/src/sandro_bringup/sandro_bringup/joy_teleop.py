@@ -52,6 +52,8 @@ from __future__ import annotations
 import glob
 import json
 import os
+import socket
+import threading
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -244,6 +246,9 @@ class JoyTeleop(Node):
         p("assist.mode", "off")
         p("assist.hints_topic", "/drive_hints")
         p("assist.cliff", False)
+        # Where the Pi camera's recognition (deploy/pi/who) tells whether "me" is in view,
+        # for assist.follow_me_only: datagrams on this local UDP port. 0: not listened for.
+        p("assist.me_port", 8557)
         p("follow_button", 10)
         defaults = assist.Settings()
         for field in assist.Settings.__dataclass_fields__:
@@ -298,6 +303,10 @@ class JoyTeleop(Node):
         self.assist_pub = self.create_publisher(String, "/teleop/assist", latched)
         self.create_subscription(Joy, g("joy_topic"), self._on_joy, 10)
         self.create_subscription(Float32MultiArray, g("assist.hints_topic"), self._on_hints, 5)
+        self.me_time: float | None = None       # when the recognition last saw the person enrolled
+        if int(g("assist.me_port")) > 0:
+            threading.Thread(target=self._listen_me, args=(int(g("assist.me_port")),),
+                             name="me", daemon=True).start()
         self.add_on_set_parameters_callback(self._on_parameters)
         # /joint_states runs at the control rate; it is decoded only while a
         # switch waits for still joints.
@@ -359,6 +368,24 @@ class JoyTeleop(Node):
         if hints is not None:
             self.hints, self.hints_time = hints, time.monotonic()
 
+    def _listen_me(self, port: int) -> None:
+        """The recognition service is not a ROS node (it runs on the host, where the
+        camera is): a line of JSON per picture, {"me": true} when the person enrolled
+        is in it."""
+        try:
+            listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(("127.0.0.1", port))
+        except OSError as error:
+            self.get_logger().warn(f"follow_me_only: cannot listen on UDP {port} ({error})")
+            return
+        while True:
+            try:
+                if json.loads(listener.recv(2048)).get("me") is True:
+                    self.me_time = time.monotonic()
+            except (OSError, ValueError, AttributeError):
+                continue
+
     def _on_parameters(self, parameters) -> SetParametersResult:
         """assist.mode and the assist's settings change while driving; the rest is read at start."""
         for parameter in parameters:
@@ -399,7 +426,7 @@ class JoyTeleop(Node):
         told = (state.mode, fresh, state.limiting, round(state.limit_m_s, 2) if state.limit_m_s is not None else None,
                 round(state.steer_rad, 2), state.cliff, state.cliff_limiting, state.following,
                 None if target is None else (round(target[0], 1), round(target[1], 1), target[3] > 0.4),
-                state.searching,
+                state.searching, state.unknown,
                 round(self.hints.drop_m, 1) if fresh else None)
         if not force and (told == self.assist_sent or now - self.assist_sent_time < 0.2):
             return
@@ -417,6 +444,8 @@ class JoyTeleop(Node):
             else round(self.hints.drop_m, 2),
             "cliff_stop_m": self.assist_settings.cliff_stop_m,
             "following": state.following, "follow_distance_m": self.assist_settings.follow_distance_m,
+            "follow_me_only": bool(self.assist_settings.follow_me_only), "unknown": state.unknown,
+            "me_age_s": None if self.me_time is None else round(now - self.me_time, 1),
             "follow_back_m_s": self.assist_settings.follow_back_m_s,
             "target": None if target is None else [round(target[0], 2), round(target[1], 2)],
             "target_speed_m_s": None if target is None else round(target[2], 2),
@@ -705,7 +734,8 @@ class JoyTeleop(Node):
         forward, yaw, self.assist_state = assist.apply(
             self.assist_mode, forward, yaw, self.hints, now - self.hints_time if self.hints is not None else None,
             limits.yaw_rad_s, self.assist_state, self.assist_settings, cliff=self.assist_cliff,
-            follow=pressed(self.joy.buttons, self.follow_button), forward_limit=limits.forward_m_s * self.fraction)
+            follow=pressed(self.joy.buttons, self.follow_button), forward_limit=limits.forward_m_s * self.fraction,
+            me_age_s=None if self.me_time is None else now - self.me_time)
         self._tell_assist(now)
         self.publish(forward, yaw, height_rate, roll, jump)
         self.publishing = True

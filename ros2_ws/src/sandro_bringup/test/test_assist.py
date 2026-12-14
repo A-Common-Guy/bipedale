@@ -189,3 +189,18 @@ def test_a_target_out_of_view_is_turned_to_and_waited_for():
     # Seen a moment ago: driven after as usual.
     forward, _, state = assist.apply("off", 0.0, 0.0, hints(target=(1.6, 0.0, 0.0, 0.2)), 0.0, 1.5, follow=True)
     assert forward > 0.0 and not state.searching
+
+
+def test_follow_me_only_stands_unless_the_recognition_saw_me_lately():
+    s = assist.Settings(follow_me_only=1.0)
+    there = hints(target=(1.4, 0.3, 0.0, 0.0), p0=1.4)
+    # Seen a moment ago: it follows as ever.
+    forward, yaw, state = assist.apply("off", 0.0, 0.0, there, 0.0, 1.5, s=s, follow=True, me_age_s=0.4)
+    assert forward > 0.0 and yaw > 0.0 and not state.unknown
+    # Never seen, or not for a while: somebody stands there, but it is not known to be me.
+    for age in (None, s.follow_me_seen_s + 0.1):
+        forward, yaw, state = assist.apply("off", 0.5, 0.5, there, 0.0, 1.5, s=s, follow=True, me_age_s=age)
+        assert (forward, yaw) == (0.0, 0.0) and state.unknown and state.following and not state.searching
+    # The setting off, whoever stands there is followed; the button released, the sticks drive.
+    assert assist.apply("off", 0.0, 0.0, there, 0.0, 1.5, follow=True)[0] > 0.0
+    assert assist.apply("off", 0.3, 0.1, there, 0.0, 1.5, s=s)[:2] == (0.3, 0.1)

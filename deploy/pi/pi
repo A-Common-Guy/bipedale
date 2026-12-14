@@ -12,6 +12,7 @@
 #   deploy/pi/pi can [args]       candump on can0 (default: all frames, timestamped)
 #   deploy/pi/pi gui [restart|log] the control panel on http://<pi>:8080 (sandro_gui)
 #   deploy/pi/pi camera [install|log] the preview camera's streamer on the Pi (sandro-camera.service)
+#   deploy/pi/pi who [start|install|log] the camera's recognition service on the Pi ("me" among the people in view)
 #   deploy/pi/pi wifi [install|ap|home] the robot's own Wi-Fi network, for a phone away from home
 #   deploy/pi/pi imu-cal [--clear] re-calibrate the BNO085 and save it in its flash (stack stopped)
 #   deploy/pi/pi status           container, CAN, SPI and CPU state at a glance
@@ -308,7 +309,9 @@ import json, sys
 answer = json.loads(sys.argv[1])
 if "error" in answer:
     sys.exit("the panel refused: " + answer["error"])
-print("deploying " + answer["job"]["target"] + ": follow it on the panel's Software page")
+job = answer["job"]
+job = job.get("job", job)  # the panel wraps its job twice
+print("deploying " + job["target"] + ": follow it on the panel's Software page")
 EOF
 }
 
@@ -480,6 +483,56 @@ cmd_wifi() {
   esac
 }
 
+# Who in the Pi camera's view is "me" (deploy/pi/who): a service on the host,
+# where libcamera is, that also serves the panel's preview in place of
+# sandro-camera.service. Its Python lives in ~/sandro/who/venv (made here once,
+# from PyPI) and its two networks come with the repository.
+WHO_UNIT=sandro-who
+who_sync() {
+  remote "mkdir -p ~/$DIR/who"
+  rsync -az --delete --exclude '__pycache__' --exclude 'test_*.py' --exclude 'venv' --exclude '.pytest_cache' \
+    -e "ssh ${SSH_OPTS[*]}" "$HERE/who/" "$PI:$DIR/who/"
+  remote "cd ~/$DIR/who && [ -x venv/bin/python ] || { echo 'making the Python environment (a few minutes, once)';
+    python3 -m venv --system-site-packages venv &&
+    venv/bin/pip install -q ncnn onnxruntime opencv-python-headless; }
+    venv/bin/python -c 'import ncnn, onnxruntime, cv2, picamera2' "
+}
+
+cmd_who() {
+  case "${1:-status}" in
+    status)
+      remote "
+        echo '== service'
+        if systemctl is-active -q $WHO_UNIT.service; then echo 'running (installed: starts at boot)'
+        elif systemctl --user is-active -q $WHO_UNIT.service; then echo 'running until the next reboot (deploy/pi/pi who install keeps it)'
+        else echo 'not running: deploy/pi/pi who start'; fi
+        echo '== sees'; curl -s -m 2 http://127.0.0.1:8555/status || echo 'no answer on 127.0.0.1:8555'; echo
+      " ;;
+    start)
+      # Without sudo: a unit of the user's own, gone at the next reboot.
+      who_sync
+      remote "systemctl --user stop sandro-camera-test $WHO_UNIT 2>/dev/null; systemctl --user reset-failed 2>/dev/null
+        systemd-run --user --unit=$WHO_UNIT -p Restart=always -p RestartSec=2 -p Nice=19 -p CPUAffinity=0-2 \
+          -p LimitCORE=0 -p WorkingDirectory=\$HOME/$DIR/who \
+          \$HOME/$DIR/who/venv/bin/python who.py --models \$HOME/$DIR/who/models >/dev/null
+        sleep 3; curl -s -m 2 http://127.0.0.1:8555/status >/dev/null && echo 'the recognition service runs (until the next reboot)'" ;;
+    install)
+      who_sync
+      wifi_sudo "systemctl --user stop sandro-camera-test $WHO_UNIT 2>/dev/null || true
+        sed -e \"s/@USER@/\$USER/g\" -e 's/@DIR@/$DIR/g' ~/$DIR/who/$WHO_UNIT.service | sudo tee /etc/systemd/system/$WHO_UNIT.service >/dev/null
+        sudo systemctl daemon-reload
+        sudo systemctl disable --now sandro-camera.service 2>/dev/null || true
+        sudo systemctl enable $WHO_UNIT.service
+        sudo systemctl restart $WHO_UNIT.service
+        systemctl is-active $WHO_UNIT.service" ;;
+    log)
+      remote_tty "journalctl -u $WHO_UNIT.service --user-unit $WHO_UNIT.service -n 60 -f" ;;
+    *)
+      echo "usage: deploy/pi/pi who [status|start|install|log]" >&2
+      exit 2 ;;
+  esac
+}
+
 cmd_setup() {
   if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "$PI" true 2>/dev/null; then
     echo "Installing your SSH key on the Pi (asks for its password once)..."
@@ -526,7 +579,7 @@ cmd_setup() {
 cmd=${1:-help}
 shift || true
 case "$cmd" in
-  setup|sync|build|launch|push|deploy|sysid|shell|can|gui|camera|wifi|status|reset) "cmd_$cmd" "$@" ;;
+  setup|sync|build|launch|push|deploy|sysid|shell|can|gui|camera|who|wifi|status|reset) "cmd_$cmd" "$@" ;;
   imu-cal) cmd_imu_cal "$@" ;;
-  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

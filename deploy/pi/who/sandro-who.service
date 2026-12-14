@@ -1,0 +1,23 @@
+[Unit]
+Description=Sandro's Pi camera: the panel's preview, and who in view is "me" (deploy/pi/who/who.py)
+# Owns the camera in place of sandro-camera.service (rpicam-vid): the sensor is
+# on only while the panel shows the preview or the recognition is switched on.
+# Kept away from the control loop as that was: lowest priority, never on core 3.
+Conflicts=sandro-camera.service
+StartLimitIntervalSec=0
+
+[Service]
+User=@USER@
+SupplementaryGroups=video
+WorkingDirectory=/home/@USER@/@DIR@/who
+ExecStart=/home/@USER@/@DIR@/who/venv/bin/python who.py --models /home/@USER@/@DIR@/who/models
+Restart=always
+RestartSec=2
+Nice=19
+CPUAffinity=0-2
+IOSchedulingClass=idle
+LimitCORE=0
+StandardOutput=null
+
+[Install]
+WantedBy=multi-user.target

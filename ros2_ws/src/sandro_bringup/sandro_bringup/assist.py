@@ -32,7 +32,11 @@ Beside the mode, two things of their own:
            Lost from view, the robot turns to where the target was last seen and
            waits there until it is dropped. The sticks are ignored meanwhile; the
            speed limits above hold, and steering around obstacles is off (the thing
-           followed is one). No target: it stands.
+           followed is one). No target: it stands. With `follow_me_only` it
+           also stands unless the Pi camera's recognition (deploy/pi/who) has seen
+           the person enrolled within `follow_me_seen_s`: what the depth camera
+           tracks is then followed only while "me" is in view, and a stranger who
+           steps in front when I am gone is not. It only ever takes motion away.
 
 An aid for the driver, not a safety function: the camera sees 87 degrees ahead from
 0.35 m, nothing behind or beside the robot, nothing thinner than a few centimetres and
@@ -72,6 +76,8 @@ class Settings:
     follow_yaw_rad_s: float = 1.5   # the most yaw rate while following
     follow_seen_s: float = 0.4      # a target unseen for longer is only turned to, not driven after
     back_stop_m: float = 0.25       # backing away: stand still this far from what the map remembers behind
+    follow_me_only: float = 0.0     # 1: follow only while the recognition sees "me" (0: whoever stands there)
+    follow_me_seen_s: float = 2.0   # "me" unseen for longer: stand
 
 
 @dataclass
@@ -90,6 +96,7 @@ class State:
     target: tuple | None = None     # (range m, bearing rad, speed away m/s, age s) of the thing followed
     searching: bool = False         # following, the target out of view: turning to where it was
     back_m: float | None = None     # free straight back, where the map remembers something
+    unknown: bool = False           # following, follow_me_only: "me" is not in the camera's view, standing
 
 
 @dataclass
@@ -153,11 +160,12 @@ def follow_command(target: tuple | None, s: Settings) -> tuple[float, float]:
 def apply(mode: str, forward: float, yaw: float, hints: Hints | list | None,
           age_s: float | None, yaw_limit: float, previous: State | None = None,
           s: Settings | None = None, cliff: bool = False, follow: bool = False,
-          forward_limit: float = 0.0) -> tuple[float, float, State]:
+          forward_limit: float = 0.0, me_age_s: float | None = None) -> tuple[float, float, State]:
     """(forward, yaw, state) for the driver's (forward m/s, yaw rad/s). hints: /drive_hints
     (or only its fan, as (rad, m) pairs), age_s: how old it is; yaw_limit: the running
     controller's yaw limit; cliff: the cliff guard is on; follow: the follow button is held;
-    forward_limit: the running controller's speed limit, which follow keeps to (0: unknown)."""
+    forward_limit: the running controller's speed limit, which follow keeps to (0: unknown);
+    me_age_s: how long ago the recognition last saw the person enrolled (None: never)."""
     s = s or Settings()
     if hints is not None and not isinstance(hints, Hints):
         hints = Hints(fan=list(hints), drop_m=s.clear_max_m, target=None) if hints else None
@@ -172,6 +180,8 @@ def apply(mode: str, forward: float, yaw: float, hints: Hints | list | None,
         if yaw_limit > 0.0:
             yaw = max(-yaw_limit, min(yaw_limit, yaw))
         state.searching = state.target is not None and len(state.target) >= 4 and state.target[3] > s.follow_seen_s
+        if s.follow_me_only and (me_age_s is None or me_age_s > s.follow_me_seen_s):
+            forward, yaw, state.unknown, state.searching = 0.0, 0.0, True, False
         if fresh and forward < 0.0:
             # Backing away: held short of what the map remembers behind the robot. Where it
             # remembers nothing the fan reads free, and the robot backs blind.
