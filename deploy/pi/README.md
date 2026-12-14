@@ -151,6 +151,23 @@ the picture (`sandro_gui/camera.py`, `GET /api/camera.mjpg`, `/api/camera.jpg`,
 * Resolution, rate and quality are the `ExecStart` line of the unit (the OV5647 also has
   1296x972 and 1920x1080 modes); `--rotation 180` or `--hflip/--vflip` go there too.
 
+## The robot's own Wi-Fi (a phone away from home)
+
+The Pi runs NetworkManager (Debian 13, profiles through netplan). `deploy/pi/pi wifi
+install` (once, asks for sudo and for the network's password) adds the profile
+`sandro-ap`: the network **Sandro**, WPA2, 5 GHz channel 36, the Pi at `10.43.0.1`. It has
+a lower priority than the known networks, so at boot the Pi joins one of those where it
+is in range and opens its own where none is; the panel is then on
+`http://10.43.0.1:8080`. One radio: it is one or the other. `deploy/pi/pi wifi ap` opens
+it now, `wifi home` closes it and joins a known network again, `wifi` shows which it is.
+
+- The phone reports "no internet": tell it to stay on the network.
+- Not `10.42.0.x`, NetworkManager's default for a shared network: that is the laptop's
+  Ethernet.
+- `SANDRO_AP_SSID`, `SANDRO_AP_BAND` (`a` or `bg`) and `SANDRO_AP_CHANNEL` change the
+  network on `install`; 5 GHz needs the Wi-Fi country set (it is, CH).
+- Without a terminal: `PI_SUDO_PASS` and `SANDRO_AP_PASS`.
+
 ## Tools
 
 * `deploy/pi/tools/bno085_spi_probe.py` is a dependency-light stand-alone BNO085 test

@@ -12,6 +12,7 @@
 #   deploy/pi/pi can [args]       candump on can0 (default: all frames, timestamped)
 #   deploy/pi/pi gui [restart|log] the control panel on http://<pi>:8080 (sandro_gui)
 #   deploy/pi/pi camera [install|log] the preview camera's streamer on the Pi (sandro-camera.service)
+#   deploy/pi/pi wifi [install|ap|home] the robot's own Wi-Fi network, for a phone away from home
 #   deploy/pi/pi imu-cal [--clear] re-calibrate the BNO085 and save it in its flash (stack stopped)
 #   deploy/pi/pi status           container, CAN, SPI and CPU state at a glance
 #   deploy/pi/pi reset            recreate the container (after editing the Dockerfile/flags)
@@ -40,6 +41,13 @@ SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=/tmp/sandro-pi-%C" -o ControlPer
 pi_ssh() { ssh "${SSH_OPTS[@]}" "$@"; }
 remote() { pi_ssh "$PI" "$@"; }
 remote_tty() { pi_ssh -t "$PI" "$@"; }
+
+# Privileged scripts on the Pi: with PI_SUDO_PASS they read the password as their
+# first line of stdin, otherwise sudo asks on the terminal.
+SUDO_FROM_STDIN=""
+if [ -n "${PI_SUDO_PASS:-}" ]; then
+  SUDO_FROM_STDIN="read -r PW; sudo() { command sudo -S -p '' \"\$@\" <<<\"\$PW\"; }"
+fi
 
 in_container() {  # in_container <-t|-i> <command...>; -t allocates a tty
   local flag=$1; shift
@@ -383,7 +391,7 @@ cmd_camera() {
       remote "mkdir -p ~/$DIR/docker"
       rsync -az -e "ssh ${SSH_OPTS[*]}" "$HERE/sandro-camera.service" "$PI:$DIR/docker/"
       local script="set -e
-        ${PI_SUDO_PASS:+read -r PW; sudo() { command sudo -S -p '' \"\$@\" <<<\"\$PW\"; }}
+        $SUDO_FROM_STDIN
         $CAMERA_INSTALL
         systemctl is-active sandro-camera.service"
       if [ -n "${PI_SUDO_PASS:-}" ]; then
@@ -395,6 +403,78 @@ cmd_camera() {
       remote_tty "journalctl -u sandro-camera.service -n 60 -f" ;;
     *)
       echo "usage: deploy/pi/pi camera [status|install|log]" >&2
+      exit 2 ;;
+  esac
+}
+
+# The robot's own Wi-Fi network (an access point on the Pi's radio), so a phone
+# reaches the panel where there is no known network: http://10.43.0.1:8080.
+# A NetworkManager profile with a lower priority than the known networks: at
+# boot the Pi joins one of those if it is in range and opens its own otherwise.
+# One radio, so it is one or the other; `ap` and `home` switch by hand. Not
+# 10.42.0.x: that is the laptop's shared Ethernet.
+AP_NAME=sandro-ap
+AP_SSID=${SANDRO_AP_SSID:-Sandro}
+AP_ADDRESS=10.43.0.1
+AP_BAND=${SANDRO_AP_BAND:-a}        # a: 5 GHz (needs the Wi-Fi country set), bg: 2.4 GHz
+AP_CHANNEL=${SANDRO_AP_CHANNEL:-36}  # 36-48 need no radar check; 1, 6 or 11 with bg
+
+wifi_sudo() {  # wifi_sudo <script> [extra stdin line]
+  local script="set -e
+    $SUDO_FROM_STDIN
+    $1"
+  if [ -n "${PI_SUDO_PASS:-}" ]; then
+    printf '%s\n' "$PI_SUDO_PASS" ${2:+"$2"} | remote "$script"
+  else
+    remote_tty "$script"
+  fi
+}
+
+cmd_wifi() {
+  case "${1:-status}" in
+    status)
+      remote "
+        echo '== wifi';    nmcli -t -f DEVICE,STATE,CONNECTION dev | grep '^wlan0' || echo 'no wlan0'
+        echo '== address'; ip -4 -br addr show wlan0
+        echo '== own network'
+        if nmcli -t -f NAME con show | grep -qx $AP_NAME; then
+          nmcli -t -f 802-11-wireless.ssid,802-11-wireless.band,802-11-wireless.channel con show $AP_NAME
+          nmcli -t -f NAME con show --active | grep -qx $AP_NAME \\
+            && echo 'open: the panel is on http://$AP_ADDRESS:8080' \\
+            || echo 'installed, not open (a known network is in range): deploy/pi/pi wifi ap'
+        else
+          echo 'not installed: deploy/pi/pi wifi install'
+        fi
+      " ;;
+    install)
+      # The password is typed on the Pi, or comes as a line on stdin: never an ssh argument.
+      local ask="read -rsp 'Password for the network $AP_SSID (8 characters or more): ' AP; echo"
+      if [ -n "${PI_SUDO_PASS:-}" ]; then
+        [ -n "${SANDRO_AP_PASS:-}" ] || { echo "without a terminal, give the network's password in SANDRO_AP_PASS" >&2; exit 2; }
+        ask="read -r AP"
+      fi
+      wifi_sudo "
+        $ask
+        [ \${#AP} -ge 8 ] || { echo 'the password needs 8 characters or more' >&2; exit 2; }
+        sudo nmcli con delete $AP_NAME >/dev/null 2>&1 || true
+        sudo nmcli con add type wifi ifname wlan0 con-name $AP_NAME ssid '$AP_SSID' \\
+          802-11-wireless.mode ap 802-11-wireless.band $AP_BAND 802-11-wireless.channel $AP_CHANNEL \\
+          802-11-wireless.powersave 2 \\
+          wifi-sec.key-mgmt wpa-psk wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.pmf 1 \\
+          ipv4.method shared ipv4.addresses $AP_ADDRESS/24 ipv6.method disabled \\
+          connection.autoconnect yes connection.autoconnect-priority -10 >/dev/null
+        sudo nmcli con modify $AP_NAME wifi-sec.psk \"\$AP\"
+        echo 'installed: opens at boot where no known network is in range (now: deploy/pi/pi wifi ap)'
+      " "${SANDRO_AP_PASS:-}" ;;
+    ap)
+      wifi_sudo "sudo nmcli con up $AP_NAME >/dev/null
+        echo 'the network $AP_SSID is open: the panel is on http://$AP_ADDRESS:8080'" ;;
+    home)
+      # Closing it lets NetworkManager join a known network again.
+      wifi_sudo "sudo nmcli con down $AP_NAME >/dev/null 2>&1 || true
+        sudo nmcli dev connect wlan0 >/dev/null && nmcli -t -f DEVICE,STATE,CONNECTION dev | grep '^wlan0'" ;;
+    *)
+      echo "usage: deploy/pi/pi wifi [status|install|ap|home]" >&2
       exit 2 ;;
   esac
 }
@@ -416,7 +496,7 @@ cmd_setup() {
     "$HERE/sandro-camera.service" "$PI:$DIR/docker/"
   # PI_SUDO_PASS lets this run without a terminal; otherwise sudo prompts as usual.
   local script="set -e
-    ${PI_SUDO_PASS:+read -r PW; sudo() { command sudo -S -p '' \"\$@\" <<<\"\$PW\"; }}
+    $SUDO_FROM_STDIN
     command -v docker >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io
     command -v rsync >/dev/null  || sudo apt-get install -y rsync
     sudo apt-get install -y can-utils >/dev/null
@@ -445,7 +525,7 @@ cmd_setup() {
 cmd=${1:-help}
 shift || true
 case "$cmd" in
-  setup|sync|build|launch|push|deploy|sysid|shell|can|gui|camera|status|reset) "cmd_$cmd" "$@" ;;
+  setup|sync|build|launch|push|deploy|sysid|shell|can|gui|camera|wifi|status|reset) "cmd_$cmd" "$@" ;;
   imu-cal) cmd_imu_cal "$@" ;;
-  *) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
