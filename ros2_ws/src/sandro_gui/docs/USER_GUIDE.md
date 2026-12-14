@@ -49,12 +49,13 @@ runs. Each asks one confirmation that says what will happen to the robot as
 it is now, then shows its steps as it takes them, with *Stop sequence* beside
 them. The E-STOP ends a sequence too.
 
-- **Start** gets the robot going from wherever it is. Lying: it arms, starts
+- **Start** gets the robot going from wherever it is. Down (flat, on its back
+  or propped on its legs: anything that is not upright): it arms, starts
   the stand-up policy (`rl_stand_up_v4`) and hands over to the default policy
   once the body has been upright and still for 1.5 s. Held upright: it arms
   and the default policy starts at once; hold the robot until it balances. A
-  controller that shows *fallen* is stopped first. Neither lying nor upright,
-  or without a fresh IMU, it arms nothing and says so.
+  controller that shows *fallen* is stopped first. Without
+  a fresh IMU it arms nothing and says so.
 - **Recover** is for after a drive fault (a hop's landing can trip the
   supply limit of every drive), an E-stop or a fall; the button turns yellow
   and the reason stands above it when the panel sees one of these. It stops

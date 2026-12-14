@@ -153,11 +153,12 @@ def test_held_upright_the_default_policy_starts_at_once_and_the_default_is_selec
         supervisor.set_default("rl_fun_hop_high")
 
 
-def test_neither_lying_nor_upright_nothing_is_armed():
-    robot = Robot(pitch=0.6)
+def test_propped_between_lying_and_upright_it_stands_up_too():
+    # On its back against its legs (40 degrees on the robot): the stand-up policy's case.
+    robot = Robot(pitch=0.7)
     job, _ = run(robot)
-    assert job["state"] == "failed" and "neither lying nor upright" in job["error"]
-    assert robot.calls == []
+    assert job["state"] == "done", job
+    assert ("arm_and_start", "rl_stand_up_v4") in robot.calls
 
 
 def test_without_a_fresh_imu_nothing_is_armed():
@@ -378,7 +379,7 @@ def test_the_demo_robot_lying_is_started_through_its_stand_up_policy(demo_panel)
     assert job["kind"] == "start" and job["state"] == "running" and job["target"] == default
     job = finished(panel)
     assert job["state"] == "done", job
-    assert any(step.startswith("lying") and stand_up in step for step in job["steps"])
+    assert any(step.startswith("down") and stand_up in step for step in job["steps"])
     assert job["steps"][-1] == f"{default} is running"
     assert robot.armed and robot.owning() == [default] and robot.tilt() == 0.0
     slow = panel.slow()

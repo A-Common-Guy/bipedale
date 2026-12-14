@@ -37,7 +37,6 @@ class Settings:
     default: str = "rl_agile_terrain_v6"
     choices: list[str] = field(default_factory=list)
     upright_rad: float = 0.35       # held upright: the default policy starts at once
-    lying_rad: float = 0.9          # lying: the stand-up policy first
     steady_rad: float = 0.15        # up and still: within this tilt
     steady_rad_s: float = 0.6       # and this rate
     steady_s: float = 1.5           # for this long, before the default policy takes over
@@ -235,15 +234,14 @@ class Supervisor:
             self.h.arm_and_start(s.default)
             self._settle()
             return
-        if tilt < s.lying_rad:
-            raise RuntimeError(f"the robot is neither lying nor upright (tilt "
-                               f"{math.degrees(tilt):.0f} deg): lay it down or hold it up")
+        # Anything else is down: flat, on its back or propped on its legs, the
+        # stand-up policy waits for the robot to rest and gets up from there.
         if self.h.prepare is not None:
             # Loaded now, while the robot lies: loading at the handover would
             # leave the stand-up policy holding it for seconds.
             self._step(f"loading {s.default}")
             self.h.prepare(s.default)
-        self._step(f"lying (tilt {math.degrees(tilt):.0f} deg): arming and starting {s.stand_up}")
+        self._step(f"down (tilt {math.degrees(tilt):.0f} deg): arming and starting {s.stand_up}")
         self.h.arm_and_start(s.stand_up)
         self._stand_then_hand_over()
 

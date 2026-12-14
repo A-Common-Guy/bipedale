@@ -61,7 +61,7 @@ robot:
                 rl_flat_level_sysid, rl_flat_level_fast_sysid]
 
 # Start and Recover (sandro_gui/sequence.py), on the Drive and Run pages. Start:
-# lying, `stand_up` gets the robot up and `default` takes over once the body
+# down (beyond upright_rad, however it lies), `stand_up` gets the robot up and `default` takes over once the body
 # has been within steady_rad and steady_rad_s for steady_s; held upright
 # (within upright_rad), `default` starts at once. Recover first clears the
 # drives' faults (a reboot of the drive if a clear is not enough), then starts.
@@ -72,7 +72,6 @@ start:
   default: rl_agile_terrain_v6
   choices: []
   upright_rad: 0.35
-  lying_rad: 0.9
   steady_rad: 0.15
   steady_rad_s: 0.6
   steady_s: 1.5

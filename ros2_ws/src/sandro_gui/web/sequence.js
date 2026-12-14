@@ -40,7 +40,7 @@ function tilt(q) {
 // What a press will do with the robot as it is now, in the sequence's own order of cases.
 function plan(kind, slow, fast) {
   const { default: target, stand_up: standUp } = slow.sequence;
-  const limits = ctx.state.info.start || { upright_rad: 0.35, lying_rad: 0.9 };
+  const limits = ctx.state.info.start || { upright_rad: 0.35 };
   const running = (slow.ros?.controllers || []).filter((c) => c.owns_commands);
   const fallen = running.filter((c) => c.fault);
   const healthy = running.filter((c) => !c.fault).map((c) => c.name);
@@ -71,10 +71,8 @@ function plan(kind, slow, fast) {
       : `${names[0]} is running and Sandro is not upright${degrees}: nothing will be switched. Stop it first.`);
   } else if (angle <= limits.upright_rad) {
     lines.push(`Sandro is upright${degrees}: it arms and ${target} starts at once. Hold it until it balances.`);
-  } else if (angle < limits.lying_rad) {
-    lines.push(`Sandro is neither lying nor upright${degrees}: nothing will be armed. Lay it down or hold it up.`);
   } else {
-    lines.push(`Sandro is lying${degrees}: it arms, stands up with ${standUp} and hands over to ${target} once up and still.`);
+    lines.push(`Sandro is down${degrees}: it arms, stands up with ${standUp} and hands over to ${target} once up and still.`);
   }
   lines.push("Keep clear and keep E-STOP in reach.");
   return lines;

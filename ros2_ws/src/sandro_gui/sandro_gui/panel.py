@@ -484,9 +484,8 @@ class Panel:
             if self.software else None,
             "sysid": self.sysid is not None,
             "camera": self.camera is not None,
-            # For the Start confirmation: the tilts the sequence calls upright and lying.
-            "start": {"upright_rad": self.supervisor.s.upright_rad,
-                      "lying_rad": self.supervisor.s.lying_rad} if self.supervisor else None,
+            # For the Start confirmation: the tilt the sequence still calls upright.
+            "start": {"upright_rad": self.supervisor.s.upright_rad} if self.supervisor else None,
             "demo": hasattr(self.ros, "demo"),
             "touch": {"max_speed": self.touch.max_speed, "timeout_s": self.touch.timeout_s,
                       "routines": [r.describe() for r in self.touch.routines.values()]}
