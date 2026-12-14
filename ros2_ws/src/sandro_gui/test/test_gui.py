@@ -566,9 +566,19 @@ def test_arm_failures_say_which_drive_and_whether_it_clears():
     faults = can_monitor.drive_faults(nodes)
     assert len(faults) == 3
     assert faults[0].startswith("right_wheel (node 3) 0x104000") and ": clearable" in faults[0]
-    assert "left_motor_outer (node 4) 0x800" in faults[1] and "not clearable" in faults[1]
+    # Any other fault is named and sent to Recover, not to the power switch.
+    assert "left_motor_outer (node 4) 0x800: WATCHDOG_TIMER_EXPIRED" in faults[1]
+    assert "Recover" in faults[1] and "power-cycle" not in faults[1]
     assert "left_wheel (node 6) is silent" in faults[2]
     assert can_monitor.operator_clearable(0x4000, 0) and not can_monitor.operator_clearable(0x4000, 1)
+    # The flags' registers are not read here, and what Recover refuses is said as such.
+    supply, hot = can_monitor.drive_faults([
+        {"node": 3, "joint": "right_wheel", "heartbeat_age_s": 0.05, "axis_error": 0x40, "fault_flags": 9},
+        {"node": 2, "joint": "right_motor_outer", "heartbeat_age_s": 0.05, "axis_error": 0x40000,
+         "fault_flags": 0}])
+    assert "0x40 flags=9: MOTOR_FAILED (motor and system error, detail not read)" in supply
+    assert "reboots" in supply
+    assert "OVER_TEMP" in hot and "let it cool" in hot and "Recover does not clear" in hot
 
 
 # Housekeeping ---------------------------------------------------------------
@@ -888,6 +898,133 @@ def test_the_demo_has_an_odometry_and_a_map_of_what_its_camera_sees():
     j = int((y - local["origin"][1]) / local["resolution"])
     assert local["cells"][j * local["width"] + i] == "."
     assert 0.0 < ros._clear_ahead() <= 2.0
+
+
+def test_a_world_map_is_made_text_once_and_asked_again_comes_without_its_cells():
+    """/api/worldmap: the cells once per message, a revision per message, ?since= for the rest."""
+    from array import array
+    from sandro_gui.worldmap import WorldMap, encode
+
+    # -1 unknown, 0 free, 100 occupied, 90 the local map's edge of a drop; rows from the origin up.
+    assert encode(array("b", [-1, 0, 100, 90, 0, 0]), 3, 2) == " .#v.."
+    assert encode([255, 0, 100], 3, 1) == " .#"
+    assert encode(array("b", [0, 0, 0]), 2, 2) is None
+
+    now = [10.0]
+    world = WorldMap(clock=lambda: now[0], revision=40)
+    assert world.answer() is None and not world.held             # /map was never published
+    assert world.update("map", 0.05, 3, 2, (-1.0, 2.0), array("b", [-1, 0, 100, 0, 0, -1]))
+    now[0] = 11.5
+    full = world.answer()
+    assert full == {"frame": "map", "resolution": 0.05, "width": 3, "height": 2, "origin": [-1.0, 2.0],
+                    "revision": 41, "age_s": 1.5, "cells": " .#.. "}
+    assert world.answer(since=40)["cells"] == " .#.. "             # the browser holds an older one
+    held = world.answer(since=41)
+    assert "cells" not in held and held["revision"] == 41 and held["width"] == 3
+    # The map grew: a new revision, and the browser that held the one before gets the cells.
+    assert world.update("map", 0.05, 4, 2, (-1.05, 2.0), array("b", [0] * 8))
+    assert world.answer(since=41)["cells"] == "." * 8 and world.answer()["revision"] == 42
+    # A malformed grid leaves the one before in place.
+    assert not world.update("map", 0.05, 4, 4, (0.0, 0.0), array("b", [0] * 8))
+    assert world.answer()["revision"] == 42
+    world.clear()
+    assert world.answer(since=42) is None
+    # A panel started later never gives a browser's old revision to another map.
+    assert WorldMap().revision > 1_000_000
+
+
+def test_the_world_pose_and_the_odom_correction_come_from_the_diagnostics():
+    from sandro_gui import worldmap
+
+    assert worldmap.pose(None) == (None, None)
+    assert worldmap.pose({"depth_hz": 15.0}) == (None, None)       # a node without a world map
+    values = {"map_x_m": 2.0, "map_y_m": -1.0, "map_yaw_deg": 135.0, "map_odom_x_m": 1.0, "map_odom_y_m": 0.5,
+              "map_odom_yaw_deg": 90.0, "map_sigma_m": 0.07, "map_sigma_deg": 2.0, "map_localized": 0.0}
+    pose, correction = worldmap.pose(values)
+    assert pose == {"x": 2.0, "y": -1.0, "yaw_deg": 135.0, "sigma_m": 0.07, "sigma_deg": 2.0, "localized": False}
+    assert correction == {"x": 1.0, "y": 0.5, "yaw_deg": 90.0}
+    assert worldmap.pose(dict(values, map_localized=1.0))[0]["localized"]
+    assert worldmap.pose(dict(values, map_x_m=math.nan)) == (None, None)
+    # p_map = R(yaw) * p_odom + (x, y): the odom frame's x points along the map's y here.
+    x, y, yaw = worldmap.to_map(correction, 2.0, 0.0, 0.25)
+    assert (x, y, yaw) == pytest.approx((1.0, 2.5, 0.25 + math.pi / 2))
+    assert worldmap.to_map(correction, 0.0, 1.0)[:2] == pytest.approx((0.0, 0.5))
+    assert worldmap.to_odom(correction, x, y, yaw) == pytest.approx((2.0, 0.0, 0.25))
+
+
+def _world_request(panel, path, gzip_ok=False):
+    """GET `path` through the panel's HTTP handler: (status, headers, body)."""
+    import io
+    from sandro_gui.server import Handler
+
+    handler = Handler.__new__(Handler)
+    handler.panel, handler.command, handler.path = panel, "GET", path
+    handler.headers = {"Accept-Encoding": "gzip"} if gzip_ok else {}
+    handler.wfile = io.BytesIO()
+    sent = {"headers": {}}
+    handler.send_response = lambda status: sent.update(status=status)
+    handler.send_header = lambda key, value: sent["headers"].update({key: value})
+    handler.end_headers = lambda: None
+    handler.do_GET()
+    return sent["status"], sent["headers"], handler.wfile.getvalue()
+
+
+def test_the_demo_serves_a_world_map_the_robot_moves_in(tmp_path):
+    import gzip
+    import json
+    from sandro_gui import demo, worldmap
+    from sandro_gui.panel import Panel
+    log = logbook.Logbook()
+    sources = demo.sources(log, settings(), BRINGUP / "config" / "controllers.yaml")
+    cfg = yaml.safe_load((ROOT / "config" / "gui.yaml").read_text())
+    panel = Panel(cfg, {"teleop": str(BRINGUP / "config" / "teleop.yaml"), "controllers": None,
+                        "mjcf": str(tmp_path / "none.xml"), "cache": str(tmp_path)}, sources, simulation=False)
+    ros = sources["ros"]
+    # No stack: no map, and nothing fails.
+    assert panel.world_map() == {"map": None, "pose": None, "correction": None}
+    with pytest.raises(RuntimeError):
+        panel.act("map/save", {})
+    ros.robot.running = True
+    status, _, body = _world_request(panel, "/api/worldmap")
+    answer = json.loads(body)
+    world, pose, correction = answer["map"], answer["pose"], answer["correction"]
+    assert status == 200 and world["frame"] == "map" and world["resolution"] == 0.05
+    assert len(world["cells"]) == world["width"] * world["height"] > 10000
+    assert set(world["cells"]) == set(" .#")
+    # The pose is the odometry's through the correction, and the robot stands on mapped floor.
+    x, y, yaw = worldmap.to_map(correction, *ros._pose())
+    assert (pose["x"], pose["y"]) == pytest.approx((x, y), abs=0.02)
+    i = int((pose["x"] - world["origin"][0]) / world["resolution"])
+    j = int((pose["y"] - world["origin"][1]) / world["resolution"])
+    assert world["cells"][j * world["width"] + i] == "."
+    # The diagnostics the page reads twice a second tell the same.
+    values = ros.slow()["diagnostics"]["height_profile"]["values"]
+    assert worldmap.pose(values)[1] == correction
+    # Asked again with the revision held: no cells. Packed for a browser that takes it.
+    status, headers, body = _world_request(panel, f"/api/worldmap?since={world['revision']}", gzip_ok=True)
+    again = json.loads(body)
+    assert "cells" not in again["map"] and again["map"]["revision"] == world["revision"]
+    assert "Content-Encoding" not in headers
+    status, headers, body = _world_request(panel, "/api/worldmap?since=nonsense", gzip_ok=True)
+    assert headers["Content-Encoding"] == "gzip" and len(body) < 0.2 * len(world["cells"])
+    assert json.loads(gzip.decompress(body))["map"]["cells"] == world["cells"]
+    # Save and clear answer with the node's message; a cleared map starts small again.
+    assert "saved" in panel.act("map/save", {})["message"]
+    assert "starts again" in panel.act("map/clear", {})["message"]
+    cleared = panel.world_map(world["revision"])["map"]
+    assert cleared["revision"] != world["revision"] and 0 < cleared["cells"].count(".") < world["cells"].count(".")
+    with pytest.raises(KeyError):
+        panel.act("map/burn", {})
+
+
+def test_a_panel_whose_ros_side_has_no_world_map_says_so():
+    from sandro_gui.panel import Panel
+
+    panel = Panel.__new__(Panel)
+    panel.ros = object()
+    assert panel.world_map(3) == {"map": None, "pose": None, "correction": None}
+    panel.ros = None
+    assert panel.world_map() == {"map": None, "pose": None, "correction": None}
 
 
 def test_the_assist_action_sets_the_mode_and_the_distances_within_their_range():

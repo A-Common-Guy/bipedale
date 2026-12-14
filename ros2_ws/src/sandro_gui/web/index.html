@@ -64,6 +64,7 @@
               <span><i class="swatch free"></i>floor seen</span><span><i class="swatch obstacle"></i>obstacle</span><span><i class="swatch drop"></i>drop</span>
               <span><i class="swatch unseen"></i>not seen</span><span><i class="swatch corridor"></i>free straight ahead</span>
               <span><i class="swatch view"></i>camera view</span><span><i class="swatch fan"></i>free along other headings</span><span><i class="swatch stop"></i>stops here</span><span><i class="swatch avoid"></i>steers from here</span><span><i class="swatch target"></i>thing to follow</span><span><i class="swatch path"></i>path driven</span>
+              <span class="world-only" hidden><i class="swatch wall"></i>mapped wall</span><span class="world-only" hidden><i class="swatch floor"></i>mapped floor</span><span class="world-only" hidden><i class="swatch sigma"></i>position uncertainty</span>
             </div>
           </div>
           <div class="perception-side">
@@ -165,6 +166,7 @@
     <section id="page-drive" class="page" hidden>
       <div class="panel drive">
         <div id="drive-status" class="status-line"></div>
+        <div id="drive-start" hidden></div>
         <div class="drive-sticks">
           <div id="stick-left" class="stick-zone"><div class="stick-knob"></div><span class="stick-label">drive · turn</span></div>
           <div id="stick-right" class="stick-zone"><div class="stick-knob"></div><span class="stick-label">height · roll</span></div>
@@ -178,7 +180,7 @@
         <div class="drive-filter"><button id="drive-filter" type="button" disabled>Yaw filter</button><span id="drive-filter-note" class="small muted"></span></div>
         <label class="drive-speed">Speed <input id="drive-speed" type="range" min="10" max="100" step="5" value="50"><span id="drive-speed-value" class="mono"></span></label>
         <div id="drive-command" class="small"></div>
-        <p class="hint">The robot drives only while a finger is on a stick: touching one is the gamepad's L1. It stops when you let go, and by itself within half a second if the phone loses the robot, the screen locks or this page goes to the background. Speed scales the left stick, as a fraction of the running controller's limits. A connected gamepad has priority over this page. E-STOP is at the top of every page.</p>
+        <p class="hint">The robot drives only while a finger is on a stick: touching one is the gamepad's L1. It stops when you let go, and by itself within half a second if the phone loses the robot, the screen locks or this page goes to the background. Speed scales the left stick, as a fraction of the running controller's limits. A connected gamepad has priority over this page. Start gets the robot going from wherever it is, lying or held upright, and ends in the policy chosen beside it; Recover does the same after clearing a drive fault, an E-stop or a fall. E-STOP is at the top of every page.</p>
       </div>
     </section>
 

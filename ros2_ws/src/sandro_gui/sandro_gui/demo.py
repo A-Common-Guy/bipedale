@@ -8,6 +8,13 @@ inactive, an E-stop latches the drives and leaves the hardware
 unconfigured, and the actions run the same sequences (control.py) against a
 fake controller manager. lqr_balancer falls over 15 s after it starts, to
 show a fallen controller and its Restart.
+
+Start and Recover (sequence.py) run on it as on the robot. It begins held
+upright, as on its stand; it lies on the floor once it fell or was laid down
+(`demo/pose`), and a stand-up policy then gets it up in about 4 s. `demo/fault`
+gives the drives a fault for Recover: the supply fault of a hop that a clear
+fixes, one drive that keeps its fault until it is rebooted, or a hot drive
+that Recover leaves alone. The page offers both under its Start button.
 """
 
 from __future__ import annotations
@@ -20,10 +27,12 @@ from pathlib import Path
 
 import yaml
 
-from . import gamepad
+from . import gamepad, worldmap
+from .can_monitor import axis_error_text
 from .errors import Busy
 from .launcher import LaunchSettings, build_command
 from .logbook import INFO, WARN, Logbook
+from .sequence import PHASE_POLICY, RL_DISARMED, RL_WAITING_STILL
 
 STAND = {"right_motor_inner": 0.411, "right_motor_outer": 0.217, "right_wheel": 0.0,
          "left_motor_inner": 0.215, "left_motor_outer": 0.413, "left_wheel": 0.0}
@@ -34,6 +43,21 @@ SYSTEM, IMU = "SandroSystem", "SandroImu"
 DRIVE_BROADCASTERS = ("joint_state_broadcaster", "health_broadcaster")
 BROADCASTERS = ("joint_state_broadcaster", "imu_broadcaster", "health_broadcaster")
 FALLS_AFTER_S = {"lqr_balancer": 15.0}
+# The pose: flat on the floor, and how a stand-up policy gets the robot up from there.
+LYING_RAD = 1.5
+STAND_UP = "rl_stand_up"       # every policy named so stands the robot up
+STILL_S, RISE_S = 0.5, 4.0     # limp until the robot rests, then this long to upright
+# demo/fault: {node: (axis error, fault flags, Get_Error registers)}, whether Clear_Errors
+# ends it, whether a reboot does, and what is logged. The first is what a hop's landing
+# leaves on every drive; a new launch ends them all.
+FAULTS = {
+    "hop": ({n: (0x40, 9, {"motor": 0x1000000, "system": 0x04}) for n in NODES}, True, True,
+            "every drive faulted on the supply (as after a hop)"),
+    "stuck": ({3: (0x40, 1, {"motor": 0x1000})}, False, True,
+              "right_wheel faulted and keeps it until it is rebooted"),
+    "hot": ({2: (0x40, 1, {"motor": 0x20000})}, False, False,
+            "right_motor_outer reports a hot motor"),
+}
 
 
 def _flatten(tree: dict, prefix: str = "") -> dict:
@@ -58,6 +82,12 @@ class Robot:
         self.controllers: dict[str, str] = {}
         self.started: dict[str, float] = {}
         self.latched = False
+        self.held = True                    # on its stand or in a hand: upright whatever runs
+        self.down = False                   # on the floor
+        self.fell: set[str] = set()         # controllers that were running when it went down
+        self.faults: dict[int, tuple] = {}  # node: (axis error, fault flags, registers)
+        self.ends_with = (True, True)       # those faults end with Clear_Errors, with a reboot
+        self.rebooted: dict[int, float] = {}
 
     def t(self) -> float:
         return time.monotonic() - self.t0
@@ -69,20 +99,88 @@ class Robot:
     def owning(self) -> list[str]:
         return [n for n, s in self.controllers.items() if s == "active" and "broadcaster" not in n]
 
-    def fallen(self, name: str) -> bool:
+    def _timed_out(self, name: str) -> bool:
         after = FALLS_AFTER_S.get(name)
         return after is not None and name in self.started and \
             time.monotonic() - self.started[name] > after
+
+    def fallen(self, name: str) -> bool:
+        return self._timed_out(name) or name in self.fell
+
+    def tilt(self) -> float:
+        """The body's tilt, which also settles the pose: upright while held or balanced,
+        flat once nothing balances it, in between while a stand-up policy raises it."""
+        with self.lock:
+            owning = self.owning() if self.armed else []
+            if any(self._timed_out(name) for name in owning):
+                self.held, self.down = False, True      # it fell: nobody was holding it
+            if self.held:
+                self.down = False
+                return 0.0
+            rising = next((n for n in owning if n.startswith(STAND_UP)), None)
+            if rising and self.down:
+                done = (time.monotonic() - self.started[rising] - STILL_S) / RISE_S
+                if done < 1.0:
+                    return LYING_RAD * (1.0 - max(done, 0.0))
+                self.down = False
+            elif not any(not self.fallen(name) for name in owning):
+                self.down = True
+            return LYING_RAD if self.down else 0.0
+
+    def pose(self, pose: str) -> str:
+        """demo/pose: lay the robot down, or hold it upright."""
+        if pose not in ("lying", "upright"):
+            raise ValueError("the demo robot is lying or upright")
+        with self.lock:
+            self.held, self.down = pose == "upright", pose == "lying"
+            if self.down:
+                # What balanced it is on the floor with it; a stand-up policy starts over.
+                for name in self.owning():
+                    if name.startswith(STAND_UP):
+                        self.started[name] = time.monotonic()
+                    else:
+                        self.fell.add(name)
+        return "the demo robot lies on the floor" if pose == "lying" else \
+            "the demo robot is held upright"
+
+    def fault(self, kind: str) -> str:
+        """demo/fault: drives that fault as on the robot: read error, hardware unconfigured."""
+        if kind not in FAULTS:
+            raise ValueError(f"the demo's drive faults are {', '.join(FAULTS)}")
+        with self.lock:
+            faults, clear, reboot, text = FAULTS[kind]
+            self.faults, self.ends_with = dict(faults), (clear, reboot)
+            self._drop()
+        return text
+
+    def clear(self) -> None:
+        """Clear_Errors: the E-stop latch always, a fault unless it needs more than that."""
+        with self.lock:
+            self.latched = False
+            if self.ends_with[0]:
+                self.faults = {}
+
+    def reboot(self, nodes: list[int]) -> None:
+        """A rebooted drive is silent for a second and comes back without its fault,
+        unless the cause is still there (a hot motor)."""
+        with self.lock:
+            for node in nodes:
+                self.rebooted[node] = time.monotonic()
+                if self.ends_with[1]:
+                    self.faults.pop(node, None)
+
+    def _drop(self) -> None:
+        if not self.running or SYSTEM not in self.hardware:
+            return
+        self.hardware[SYSTEM] = "unconfigured"
+        for name in self.owning() + [b for b in DRIVE_BROADCASTERS if b in self.controllers]:
+            self.controllers[name] = "inactive"
 
     def latch(self) -> None:
         """What the drives' E-stop does to the stack: read error, hardware unconfigured."""
         with self.lock:
             self.latched = True
-            if not self.running or SYSTEM not in self.hardware:
-                return
-            self.hardware[SYSTEM] = "unconfigured"
-            for name in self.owning() + [b for b in DRIVE_BROADCASTERS if b in self.controllers]:
-                self.controllers[name] = "inactive"
+            self._drop()
 
     def joints(self) -> dict:
         t = self.t()
@@ -98,7 +196,7 @@ class Robot:
 
     def imu(self) -> dict:
         t = self.t()
-        pitch = 0.03 * math.sin(1.3 * t) + 0.004 * random.random()
+        pitch = self.tilt() + 0.03 * math.sin(1.3 * t) + 0.004 * random.random()
         roll = 0.01 * math.sin(0.7 * t)
         yaw = 0.05 * t
         cy, sy = math.cos(yaw / 2), math.sin(yaw / 2)
@@ -156,7 +254,7 @@ class DemoLauncher:
                 time.sleep(0.4)
             robot = self.robot
             with robot.lock:
-                robot.running, robot.latched = True, False
+                robot.running, robot.latched, robot.faults = True, False, {}
                 robot.hardware = {IMU: "active"} if imu_only else \
                     {SYSTEM: "active" if simulation else "inactive", IMU: "active"}
             self.log.add_line("[ros2_control_node-3] [INFO] [1789812592.26] [resource_manager]: "
@@ -242,6 +340,12 @@ class DemoRos:
                                       "assist.follow_speed_m_s": 0.5, "assist.follow_back_m_s": 0.35}
         self.baseline = {node: dict(values) for node, values in self.params.items()}
         self._joy: tuple[float, dict] | None = None
+        self._world_lock = threading.Lock()
+        self._world_cells: list | None = None
+        self._world: tuple | None = None
+        self._world_revision = 0
+        # The demo starts with most of the round mapped; Clear map starts it over.
+        self._world_from = -4.0
 
     def publish_joy(self, axes, buttons) -> None:
         """The Drive page's sticks: kept, and shown as the /joy and /cmd_vel joy_teleop would make."""
@@ -312,6 +416,81 @@ class DemoRos:
             rows.append("".join(row))
         return {"age_s": 0.1, "frame": "odom", "resolution": cell, "width": n, "height": n,
                 "origin": [i0 * cell, j0 * cell], "cells": "".join(rows)}
+
+    # The world map of the demo: the room as far as the camera has come past it on the
+    # circle, in a map frame the odom frame lies turned and shifted in (as it does after
+    # the robot was found in a map loaded from file).
+    CORRECTION = {"x": 1.5, "y": -0.8, "yaw_deg": 20.0}
+    WORLD_CELL_M, WORLD_REACH_M = 0.05, 2.2
+
+    def _world_pose(self) -> tuple[dict, dict] | tuple[None, None]:
+        """(pose, correction) as worldmap.pose() reads them from the diagnostics."""
+        if not self.robot.running:
+            return None, None
+        x, y, yaw = worldmap.to_map(self.CORRECTION, *self._pose())
+        t = self.robot.t()
+        # Looked for again for a few seconds of every minute, with a wide guess meanwhile.
+        found = t % 60.0 > 6.0
+        return ({"x": x, "y": y, "yaw_deg": math.degrees(math.atan2(math.sin(yaw), math.cos(yaw))),
+                 "sigma_m": 0.08 + 0.04 * math.sin(0.2 * t) if found else 0.35,
+                 "sigma_deg": 1.5 if found else 17.0, "localized": found}, dict(self.CORRECTION))
+
+    def _world_room(self) -> list:
+        """Every cell of the room the round can show, once: (column, row, character, where
+        on the round the robot passes it, how far from the round it is, x, y in odom)."""
+        cell, reach = self.WORLD_CELL_M, self.WORLD_REACH_M
+        corners = [worldmap.to_map(self.CORRECTION, x, y)[:2] for x in (-4.4, 4.4) for y in (-1.4, 7.4)]
+        i0, i1 = (math.floor(f(c[0] for c in corners) / cell) for f in (min, max))
+        j0, j1 = (math.floor(f(c[1] for c in corners) / cell) for f in (min, max))
+        near = ((cell, 0), (-cell, 0), (0, cell), (0, -cell))
+        cells = []
+        for j in range(j0, j1 + 1):
+            for i in range(i0, i1 + 1):
+                x, y, _ = worldmap.to_odom(self.CORRECTION, (i + 0.5) * cell, (j + 0.5) * cell)
+                off = abs(math.hypot(x, y - 3.0) - 3.0)
+                if off > reach or self._pit(x, y):
+                    continue
+                solid = self._solid(x, y)
+                # Only the face the camera sees: a solid cell beside a free one.
+                if solid and all(self._solid(x + ex, y + ey) for ex, ey in near):
+                    continue
+                cells.append((i, j, "#" if solid else ".", math.atan2(y - 3.0, x) + math.pi / 2, off, x, y))
+        return cells
+
+    def world_map(self, since: int | None = None) -> dict:
+        if not self.robot.running:
+            return {"map": None, "pose": None, "correction": None}
+        pose, correction = self._world_pose()
+        cell, reach = self.WORLD_CELL_M, self.WORLD_REACH_M
+        with self._world_lock:
+            if self._world_cells is None:
+                self._world_cells = self._world_room()
+            # A new map every 2 s of driving, as the perception node publishes it.
+            end = 0.1 * math.floor(self._pose()[2] / 0.1)
+            start = max(self._world_from, end - 2 * math.pi)
+            if self._world is None or self._world[0] != (start, end):
+                ends = [(3.0 * math.sin(a), 3.0 * (1.0 - math.cos(a))) for a in (start, end)]
+                known = []
+                for i, j, kind, where, off, x, y in self._world_cells:
+                    passed = (where - start) % (2 * math.pi) <= end - start
+                    if passed or min(math.hypot(x - ex, y - ey) for ex, ey in ends) < reach:
+                        known.append((i, j, kind))
+                i0, j0 = min(k[0] for k in known), min(k[1] for k in known)
+                width = max(k[0] for k in known) - i0 + 1
+                height = max(k[1] for k in known) - j0 + 1
+                rows = [[" "] * width for _ in range(height)]
+                for i, j, kind in known:
+                    rows[j - j0][i - i0] = kind
+                self._world_revision += 1
+                self._world = ((start, end), {
+                    "frame": "map", "resolution": cell, "width": width, "height": height,
+                    "origin": [i0 * cell, j0 * cell], "revision": self._world_revision},
+                    "".join("".join(row) for row in rows))
+            _, about, cells = self._world
+        answer = dict(about, age_s=1.0)
+        if since != about["revision"]:
+            answer["cells"] = cells
+        return {"map": answer, "pose": pose, "correction": correction}
 
     def _clear(self, angle: float = 0.0, drops_only: bool = False) -> float:
         x, y, yaw = self._pose()
@@ -390,17 +569,42 @@ class DemoRos:
 
     def _diagnostics(self, name: str) -> dict:
         kind = self.types[name].split("/")[-1]
+        tilt = self.robot.tilt()
         if self.robot.fallen(name):
-            values = {"RlPolicyController": {"phase": 2.0, "status_mask": 2.0},
+            values = {"RlPolicyController": {"phase": 2.0, "status_mask": 2.0, "tilt_rad": 1.31,
+                                             "rate_rad_s": 0.0},
                       "WholeBodyController": {"status_mask": 4.0}}.get(
                 kind, {"saturation_mask": 512.0})
             return {"level": 2, "message": "fallen" if "Rl" in kind else "fall_latch",
                     "age_s": 0.05, "values": dict(values, pitch_rad=1.31)}
+        if name.startswith(STAND_UP):
+            # As rl_policy_controller reports a start_lying policy: limp until the robot
+            # rests, no fall cut-off (RL_DISARMED) until it is upright.
+            rising = tilt > 0.02
+            limp = rising and time.monotonic() - self.robot.started.get(name, 0.0) < STILL_S
+            status = (RL_DISARMED if tilt > 0.25 else 0) | (RL_WAITING_STILL if limp else 0)
+            return {"level": 0, "message": "standing up" if rising else "balancing", "age_s": 0.05,
+                    "values": {"phase": float(PHASE_POLICY), "status_mask": float(status),
+                               "tilt_rad": tilt, "pitch_rad": tilt,
+                               "rate_rad_s": 0.0 if limp else 1.2 if rising else 0.02,
+                               "roll_rad": 0.004, "height_reference_m": 0.17}}
         return {"level": 0, "message": "balancing", "age_s": 0.05, "values": {
+            **({"phase": float(PHASE_POLICY), "tilt_rad": 0.012, "rate_rad_s": 0.02}
+               if kind == "RlPolicyController" else {}),
             "engaged": 1.0, "pitch_rad": 0.012, "pitch_reference_rad": 0.01,
             "forward_velocity_m_s": 0.002, "velocity_reference_m_s": 0.0,
             "leg_height_m": 0.171, "height_reference_m": 0.17, "roll_rad": 0.004,
             "yaw_rate_rad_s": 0.0, "wheel_torque_nm": 0.18, "status_mask": 0.0}}
+
+    def _world_diagnostics(self) -> dict:
+        """The world map's part of the perception node's diagnostics."""
+        pose, correction = self._world_pose()
+        return {"map_x_m": pose["x"], "map_y_m": pose["y"], "map_yaw_deg": pose["yaw_deg"],
+                "map_odom_x_m": correction["x"], "map_odom_y_m": correction["y"],
+                "map_odom_yaw_deg": correction["yaw_deg"], "map_sigma_m": pose["sigma_m"],
+                "map_sigma_deg": pose["sigma_deg"], "map_localized": float(pose["localized"]),
+                "map_matched": 28.0, "map_new": 2.0, "map_disagreed": 0.0, "map_hits": 412.0,
+                "map_inliers": 371.0, "map_chunks": 9.0, "map_ms": 3.1}
 
     def slow(self) -> dict:
         robot = self.robot
@@ -430,7 +634,7 @@ class DemoRos:
         diagnostics["height_profile"] = {"level": 0, "message": "running", "age_s": 0.2, "values": {
             "depth_hz": 14.5, "image_age_ms": 15.0, "process_ms": 8.2, "cells_known": 1350.0,
             "cells_obstacle": 21.0, "cells": 4096.0, "floor_pitch_deg": -0.4, "floor_roll_deg": 0.3,
-            "floor_offset_mm": 4.0}}
+            "floor_offset_mm": 4.0, **self._world_diagnostics()}}
         components = {SYSTEM: ("system", "sandro_hardware/GIM6010System", 30),
                       IMU: ("sensor", "sandro_hardware/BNO085Sensor", 0)}
         hardware = [{"name": name, "type": components[name][0], "plugin": components[name][1],
@@ -484,6 +688,7 @@ class DemoRos:
         self._manager()
         time.sleep(0.2)
         robot = self.robot
+        robot.tilt()
         with robot.lock:
             drives = robot.hardware.get(SYSTEM)
             refused = [n for n in activate
@@ -496,10 +701,14 @@ class DemoRos:
                 if name in robot.controllers:
                     robot.controllers[name] = "inactive"
                     robot.started.pop(name, None)
+                    robot.fell.discard(name)
             for name in activate:
                 if name not in refused:
                     robot.controllers[name] = "active"
                     robot.started[name] = time.monotonic()
+                    # Only a stand-up policy does anything for a robot on the floor.
+                    if robot.down and "broadcaster" not in name and not name.startswith(STAND_UP):
+                        robot.fell.add(name)
 
     def set_hardware(self, name: str, active: bool) -> str:
         self._manager()
@@ -507,6 +716,10 @@ class DemoRos:
         with self.robot.lock:
             if name not in self.robot.hardware:
                 raise RuntimeError(f"{name} stays unknown")
+            if active and name == SYSTEM and self.robot.faults:
+                node, (error, flags, _) = sorted(self.robot.faults.items())[0]
+                raise RuntimeError(f"{NODES[node]} (node {node}) refused closed loop: "
+                                   f"axis_error=0x{error:X} fault_flags={flags}")
             self.robot.hardware[name] = "active" if active else "inactive"
             if active:
                 self.robot.latched = False
@@ -522,8 +735,14 @@ class DemoRos:
             return True, "CAN ESTOP sent to configured GIM6010 nodes"
         if service == self.clear_service:
             self._manager()
-            self.robot.latched = False
+            self.robot.clear()
             return True, "CAN Clear_Errors sent to configured GIM6010 nodes"
+        if service == "/height_profile/save_map" and self.robot.running:
+            return True, "/home/sandro/maps/home.map"
+        if service == "/height_profile/clear_map" and self.robot.running:
+            with self._world_lock:
+                self._world_from = self._pose()[2]
+            return True, "the map starts again from here"
         controller = service.strip("/").split("/")[0]
         if service.endswith("/arm_handover") and "RlPolicy" in self.types.get(controller, "") \
                 and self.robot.controllers.get(controller) in ("inactive", "active"):
@@ -568,6 +787,17 @@ class DemoRos:
     def new_run(self) -> None:
         pass
 
+    def demo(self, verb: str, body: dict) -> dict:
+        """The actions only the demo has (POST /api/demo/...): the pose and a drive fault."""
+        if verb == "pose":
+            message = self.robot.pose(str(body.get("pose", "")))
+        elif verb == "fault":
+            message = self.robot.fault(str(body.get("kind") or "hop"))
+        else:
+            raise KeyError(f"demo/{verb}")
+        self.log.note(f"demo: {message}", WARN)
+        return {"message": message}
+
 
 class DemoEstopBus:
     def __init__(self, robot: Robot) -> None:
@@ -585,19 +815,44 @@ class DemoCan:
     def snapshot(self) -> dict:
         joints = self.robot.joints()
         nodes = []
+        now = time.monotonic()
+        with self.robot.lock:
+            faults, rebooted = dict(self.robot.faults), dict(self.robot.rebooted)
         for node, joint in sorted(NODES.items()):
-            error = 0x104000 if self.robot.latched else 0
+            error, flags, _ = faults.get(node, (0, 0, {}))
+            error |= 0x104000 if self.robot.latched else 0
+            # A rebooting drive says nothing for a second.
+            quiet = now - rebooted.get(node, -10.0)
             nodes.append({
                 "node": node, "joint": joint, "seen": True, "age_s": 0.002,
-                "heartbeat_age_s": 0.04, "encoder_age_s": 0.003,
+                "heartbeat_age_s": quiet if quiet < 1.0 else 0.04, "encoder_age_s": 0.003,
                 "axis_state": "closed loop" if self.robot.armed else "idle", "axis_error": error,
-                "fault_flags": 0,
-                "error_text": "0x104000 estop_requested can_watchdog" if error else "",
+                "fault_flags": flags,
+                "error_text": axis_error_text(error, flags),
                 "temperature": 31 + node,
                 "rates": {"heartbeat": 10.0, "encoder": 200.0},
                 "position": joints[joint], "velocity": 0.0, "position_rev": joints[joint] * 8 / 6.283})
         total = sum(sum(n["rates"].values()) for n in nodes)
         return {"interface": "can0", "open": True, "error": None, "frames_hz": total, "nodes": nodes}
+
+
+class DemoDriveBus:
+    """drives.DriveBus on the fake robot: the error registers, Clear_Errors and Reboot."""
+
+    def __init__(self, robot: Robot) -> None:
+        self.robot = robot
+
+    def errors(self, node: int, kinds: list[str] | None = None, timeout: float = 0.3) -> dict[str, int]:
+        with self.robot.lock:
+            return dict((self.robot.faults.get(node) or (0, 0, {}))[2])
+
+    def clear(self, nodes: list[int] | None = None) -> int:
+        self.robot.clear()
+        return len(NODES)
+
+    def reboot(self, nodes: list[int]) -> int:
+        self.robot.reboot(nodes)
+        return len(nodes)
 
 
 class DemoPad:
@@ -697,5 +952,6 @@ def sources(log: Logbook, settings: LaunchSettings, controllers_yaml: Path) -> d
     partners = {p: [o for o in policies if o != p] for p in policies}
     return {"log": log, "launcher": DemoLauncher(robot, log, settings, partners),
             "system": DemoSystem(), "can": DemoCan(robot), "estop_bus": DemoEstopBus(robot),
+            "drive_bus": DemoDriveBus(robot),
             "pad": DemoPad(robot), "bt": DemoBluetooth(),
             "ros": DemoRos(robot, log, controllers_yaml)}

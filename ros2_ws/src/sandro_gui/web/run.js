@@ -1,6 +1,7 @@
 // Run: start the stack, arm the drives, start controllers, recover after an E-stop or a fall, read the log.
 
 import { $, h, replace, dot, badge, num, duration, clock, bytes } from "./util.js";
+import * as sequence from "./sequence.js";
 
 let ctx;
 const STORE = "sandro.run.form";
@@ -18,6 +19,8 @@ const keys = { form: null, launch: null, flow: null, tables: null };
 // Requests this tab has in flight, by action key: their buttons are disabled and spin.
 const inflight = new Set();
 let chosen = null;
+// Start and Recover, as on the Drive page: one element, kept across the flow's redraws.
+const oneButton = h("div", {});
 
 function save() {
   localStorage.setItem(STORE, JSON.stringify(form));
@@ -310,20 +313,21 @@ function renderFlow(slow, stack, force) {
         simulation() ? null : button("disarm", "Disarm", () => ctx.act("hardware/deactivate", { name: component }))));
   } else if (stack?.phase === "estopped") {
     rows.push(h("div", { class: "status-line" }, dot("warn"), h("strong", {}, "E-stopped"), h("span", { class: "muted" }, ` · drives ${system?.state}`)),
-      h("p", { class: "hint" }, "The drives latched the E-stop; arming clears the latch. Re-arm and restart does both in one step."),
+      h("p", { class: "hint" }, "The drives latched the E-stop; arming clears the latch. Recover above clears it and starts the robot as it lies; Re-arm and restart arms and starts the controller chosen here."),
       h("div", { class: "button-row" }, picker,
         button(`arm_start:${target}`, `Re-arm and restart ${target}`, () => armAndStart(target, "Re-arm and restart"), "danger"),
         button("arm", "Re-arm only", () => arm(component))));
   } else {
     const off = system?.state !== "inactive";
     rows.push(h("div", { class: "status-line" }, dot(off ? "warn" : "off"), h("strong", {}, `Drives ${system?.state || "not listed"}`),
-      h("span", { class: "muted" }, off ? " · a drive did not configure: see the Drives table" : " · not armed")),
+      h("span", { class: "muted" }, off ? " · a drive did not configure: see the Drives table, or Recover above" : " · not armed")),
       h("div", { class: "button-row" },
         button("arm", "Arm", () => arm(component), "primary"),
         h("span", { class: "flow-or" }, "or"), picker,
         button(`arm_start:${target}`, `Arm and start ${target}`, () => armAndStart(target, "Arm and start"), "danger")));
   }
-  replace(box, h("h3", {}, "Drive the robot"), rows);
+  // The one-button way first; under it the same steps one at a time, as before.
+  replace(box, h("h3", {}, "Drive the robot"), oneButton, h("h3", { class: "flow-steps" }, "Or step by step"), rows);
 }
 
 async function start() {
@@ -471,6 +475,7 @@ export function init(context) {
   $("#log-filter").addEventListener("input", (e) => { filter.text = e.target.value; renderLog(); });
   $("#log-follow").addEventListener("change", (e) => { filter.follow = e.target.checked; if (filter.follow) renderLog(); });
   $("#runs-toggle").addEventListener("toggle", (e) => { if (e.target.open) runs().catch(() => {}); });
+  sequence.mount(oneButton);
   renderForm();
   ctx.on("slow", (slow) => render(slow));
   ctx.on("log", appendLog);

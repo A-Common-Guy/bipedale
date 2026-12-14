@@ -144,9 +144,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _json(self, value, status: int = 200) -> None:
+    def _json(self, value, status: int = 200, pack: bool = False) -> None:
+        """pack: gzip a large answer for a browser that takes it (the world map's cells)."""
         body = json.dumps(_finite(value), default=_jsonable).encode()
-        self._send(status, body, "application/json", {"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if pack and len(body) > 2048 and self._gzip_ok():
+            # Level 1: a map is long runs of the same character, and this is the Pi.
+            body = gzip.compress(body, 1)
+            headers["Content-Encoding"] = "gzip"
+        self._send(status, body, "application/json", headers)
 
     def _gzip_ok(self) -> bool:
         return "gzip" in self.headers.get("Accept-Encoding", "")
@@ -211,6 +217,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"fast": json.loads(fast), "slow": json.loads(slow)})
             if path == "/api/map":
                 return self._json({"map": self.panel.local_map()})
+            if path == "/api/worldmap":
+                since = query.get("since", "")
+                return self._json(self.panel.world_map(int(since) if since.lstrip("-").isdigit()
+                                                       else None), pack=True)
             if path in ("/api/camera", "/api/camera.jpg", "/api/camera.mjpg"):
                 return self._camera(path)
             if path == "/api/logs":

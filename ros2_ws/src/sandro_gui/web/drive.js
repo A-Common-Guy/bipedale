@@ -3,8 +3,10 @@
 // finger is down and this page keeps posting; it stops by itself when the posts stop.
 // A routine button is the same with the panel moving the sticks (routines.py): the page
 // only says which routine the finger holds.
+// Above the sticks, out of a driving thumb's way: Start and Recover (sequence.js).
 
 import { $, h, replace, badge, signed } from "./util.js";
+import * as sequence from "./sequence.js";
 
 const PERIOD_MS = 80;          // a post every 80 ms; the panel stops the robot 350 ms after the last
 const DEADZONE = 0.1;
@@ -251,6 +253,7 @@ function render() {
 
 export function init(context) {
   ctx = context;
+  sequence.mount($("#drive-start"), { large: true });
   stickZone("#stick-left", "left");
   stickZone("#stick-right", "right");
   $("#drive-buttons").append(

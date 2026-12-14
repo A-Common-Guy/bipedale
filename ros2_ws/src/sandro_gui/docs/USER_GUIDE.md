@@ -28,7 +28,7 @@ each combination.
    `rl_stand_up`, which stands up by itself), then Run → *Arm and start* and
    confirm. The first arm of a launch also asks you to tick that the robot is
    secured. *Arm* and *Start* can be separate steps: armed with no
-   controller, the drives hold zero torque.
+   controller, the drives hold zero torque. Or one button: *Start* (below).
 6. **Drive.** Hold L1 and use the sticks (below). The Run page shows the
    controller's live diagnostics.
 7. **Stop.** The header's E-STOP or L2 + R2 for an immediate stop. Run →
@@ -41,7 +41,48 @@ page should show about 240 new samples per second, tilt near 0° on a level
 floor, and positive pitch when the robot tips forward. Stop it before
 starting the stack.
 
-Every action that moves the robot (start, restart, swap, arm and start) asks
+## Start and Recover
+
+Two buttons on the Drive page (above the sticks) and on the Run page (under
+*Drive the robot*) take the steps of the Run page in order, once the stack
+runs. Each asks one confirmation that says what will happen to the robot as
+it is now, then shows its steps as it takes them, with *Stop sequence* beside
+them. The E-STOP ends a sequence too.
+
+- **Start** gets the robot going from wherever it is. Lying: it arms, starts
+  the stand-up policy (`rl_stand_up_v4`) and hands over to the default policy
+  once the body has been upright and still for 1.5 s. Held upright: it arms
+  and the default policy starts at once; hold the robot until it balances. A
+  controller that shows *fallen* is stopped first. Neither lying nor upright,
+  or without a fresh IMU, it arms nothing and says so.
+- **Recover** is for after a drive fault (a hop's landing can trip the
+  supply limit of every drive), an E-stop or a fall; the button turns yellow
+  and the reason stands above it when the panel sees one of these. It stops
+  the controllers, reads what each faulted drive reports and names it in the
+  steps, clears the errors, reboots a drive that keeps its fault (what
+  switching the motor supply off and on does to it), and then starts as
+  above. The motor supply stays on. It stops every controller, so with a
+  healthy one balancing the robot falls first: the confirmation says so.
+- **Start ends in** picks the default policy, from the gamepad's list
+  (`start.choices` in `gui.yaml` to name others). The panel keeps it across
+  restarts.
+
+Recover refuses, and the sentence it ends with stays on the page:
+
+| It says | Then |
+|---|---|
+| a drive, motor or power stage is too hot | Let it cool; Recover again. |
+| an encoder fault, a phase or gate driver fault | Check that drive before it moves again. |
+| drives silent on the bus | The motor supply is off, or the CAN cable is out. |
+| a drive keeps its fault after a clear and a reboot | Now switch the motor supply off and on, and look at that drive. |
+
+*Stop sequence* ends the sequence at its next step and leaves what already
+runs running: a stand-up policy that has the robot keeps it. The timings and
+the stand-up policy are `start:` in `gui.yaml`. Without a robot,
+`python3 -m sandro_gui.main --demo` has both buttons working on a synthetic
+robot, with links under them to lay it down and to give its drives a fault.
+
+Every action that moves the robot (Start, Recover, start, restart, swap, arm and start) asks
 one confirmation; stopping a controller, disarming and stopping the stack ask
 none. A button spins while its request runs, and a second action waits until
 the first is done.
@@ -96,11 +137,14 @@ L1 + Triangle is still the soft way, since it settles the robot first.
 
 Without the gamepad, for example outside with the robot on the phone's
 hotspot: open the panel on the phone (`http://<robot>:8080`) and go to
-**Drive**. Start the stack, arm and start a controller as always (Run page);
-the stack must run with teleop (the default).
+**Drive**. Start the stack on the Run page, with teleop (the default); then
+*Start* on the Drive page arms the robot and gets it up (Start and Recover,
+above).
 
 | On the page | What it does |
 |---|---|
+| Start, Recover | Get the robot going, or going again after a fault, an E-stop or a fall: see Start and Recover. |
+| Start ends in | The policy Start hands the robot to. |
 | Left stick | Forward and back, turn. Touching a stick is holding L1: the robot drives only while a finger is down. |
 | Right stick | Body height up and down, roll left and right. |
 | Hop | One hop (policies with a hop input). |
@@ -142,8 +186,8 @@ policy's caveats, is in `docs/DEMO.md` at the top of the repository.
 - Hold the phone in landscape for larger sticks. Keep the screen on.
 - A connected gamepad has priority: the page is refused while one is
   connected. Only one browser drives at a time.
-- E-STOP is the red button at the top of every page. Re-arm from the Run
-  page; the page has no E-stop chord and cannot re-arm.
+- E-STOP is the red button at the top of every page. *Recover* on this page
+  re-arms and starts the robot again; the page has no E-stop chord.
 - The number next to the status is the round trip of a command to the robot
   in milliseconds. Above 150 ms, slow down.
 
@@ -164,7 +208,8 @@ so it reaches the drives even with no launch and no ROS; then, at the same
 time, through the E-stop node and by deactivating every controller. L2 + R2
 deactivates every controller and sends the CAN E-stop through the E-stop
 node. The drives latch `ESTOP_REQUESTED`, the hardware drops out, and the
-Stack check reads *E-stopped*. To continue, Run → *Re-arm and restart*
+Stack check reads *E-stopped*. To continue, *Recover* (Drive or Run page:
+it clears the latch, arms and starts the robot as it lies), or Run → *Re-arm and restart*
 (one confirmation: it arms the drives and starts the controller that ran
 last), or *Re-arm only*, or hold Create + Options twice on the pad. Software
 stops ride on the same bus and computer that just misbehaved: the physical
@@ -172,7 +217,8 @@ cut-off is the real E-stop.
 
 A controller that fell or latched (a policy's fall cut-off or oscillation
 watchdog, a balancer's fall latch) shows *fallen* in red on the Run page and
-in the Controller check. Put the robot back, then *Restart* it: one
+in the Controller check. *Start* or *Recover* stops it and gets the robot up
+again. Or put the robot back, then *Restart* it: one
 confirmation, it is deactivated and activated again (or one hold of
 Create + Options on the pad).
 
@@ -184,8 +230,9 @@ Create + Options on the pad).
 | CAN bus-off or error-passive | Bit rate or sample point, a missing terminator, or a drive powered down mid-run. `can0.service` sets 1 Mbit/s at boot; the bus error counters are in the CAN check. |
 | IMU stale, `IMU FAULT` in the log | Run the IMU check (Run → Advanced) with the drives off. SPI6: INT on GPIO25, RST on GPIO24, P0 and P1 tied high (`deploy/pi/README.md`). |
 | The stack stays *starting* | The Run page lists what it still waits for. *controller manager died* means `ros2_control_node` exited (the Run log says why, usually a drive that refused to configure): Stop, then Start again. |
-| Arm refused | The message names each drive, its axis error and whether it is clearable. The E-stop and watchdog bits clear on arming, or with *Clear drive errors*; any other bit is a drive fault: inspect it, then power-cycle the drive. A MIT frame bias above 0.2 rad means a drive zero is off. |
-| A controller shows *fallen* | It cut the drives after a fall or an oscillation and stays latched. Put the robot upright (lying for `rl_stand_up`) and Restart it on the Run page. |
+| Arm refused | The message names each drive, its axis error and whether it is clearable. The E-stop and watchdog bits clear on arming, or with *Clear drive errors*; any other bit is a drive fault, named in the message: *Recover* reads it, clears it and reboots the drive if needed, so the motor supply stays on. It leaves a hot drive and an encoder fault alone, and silent drives mean the supply is off (Start and Recover). A MIT frame bias above 0.2 rad means a drive zero is off. |
+| A controller shows *fallen* | It cut the drives after a fall or an oscillation and stays latched. *Start* or *Recover* stops it and starts the robot again as it lies. Or put the robot upright (lying for `rl_stand_up`) and Restart it on the Run page. |
+| The drives faulted after a hop | *Recover*: it names the fault (usually the supply over its limit on landing), clears it and starts again. Only if it says a drive keeps its fault after a clear and a reboot, switch the motor supply off and on. |
 | Gamepad does not connect | Gamepad page: unblock the radio if rfkill blocks it, scan, and pair while the scan still runs. Once paired, PS reconnects it. |
 | A policy oscillates | The RL controllers cut the drives on a 5-15 Hz oscillation (`RL_OSCILLATION` in the log) and show *fallen*. Restart the controller from a calmer pose; check the leg zeros if it repeats. |
 
@@ -225,6 +272,21 @@ The Overview's **Perception** panel shows all of it from above:
   robot still with its heading up; **Path** keeps the odometry's frame still
   and shows the whole path, which is where a drifting heading or a slipping
   wheel shows. **Clear path** forgets the line.
+- **World** shows the map that stays: the walls the perception node has
+  mapped since it started (or loaded from its file), light grey on faint blue
+  floor, whole and fitted to the panel, in 5 cm cells. The robot is the blue
+  disc with a pointer for its heading, where the node finds it among the
+  walls; an amber ring around it is how far off that position may be, drawn
+  from 5 cm up. The path and the local map, drops in violet as elsewhere, are
+  laid over it at their place. While the node still looks for the robot in a
+  map loaded from file the view says *finding the robot in the map*, and what
+  is laid over the walls may sit beside them. With an older perception node,
+  or `world.enable` false, it says *no world map available*. The panel reads
+  the map only while this view is on screen.
+- **Save map** writes the world map to the node's file (`world.file`) now;
+  the node also saves by itself. **Clear map** forgets it, after a
+  confirmation, and mapping starts again from where the robot stands. Both
+  show only when the node keeps a world map.
 - The readings: position and heading in the odometry's frame, speed, and the
   camera's rate and timing. On a flat floor, floor pitch, roll and offset are
   the mount's error and should be near zero.

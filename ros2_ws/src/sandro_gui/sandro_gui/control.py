@@ -148,6 +148,32 @@ class Control:
         self.log.note(f"deactivated {name}", WARN)
         return f"deactivated {name}"
 
+    def preload(self, name: str) -> str:
+        """Loads and configures `name` and, for a gamepad policy, the others of the switch:
+        what activate() would do first, done ahead so that a later swap is immediate."""
+        listed = self.m.controllers()
+        self._ready(name, listed)
+        if name in self.teleop_policies:
+            for other in self.teleop_policies:
+                if other != name and other not in listed:
+                    try:
+                        self.m.load(other)
+                        self.m.configure(other)
+                    except Exception as error:  # noqa: BLE001 - the switch is optional
+                        self.log.note(f"could not preload {other} for the gamepad switch: {error}",
+                                      WARN)
+        return f"loaded {name}"
+
+    def stop_all(self) -> str:
+        """Deactivates whatever owns the drives; the drives stay as they are."""
+        running = owning(self.m.controllers())
+        if not running:
+            return "no controller was running"
+        self.m.switch([], running, strict=False)
+        self.last_controller = running[0]
+        self.log.note(f"deactivated {', '.join(running)}", WARN)
+        return f"deactivated {', '.join(running)}"
+
     def restart(self, name: str) -> str:
         """Deactivate and activate again: how a fallen or latched controller starts over."""
         estops = self.estops

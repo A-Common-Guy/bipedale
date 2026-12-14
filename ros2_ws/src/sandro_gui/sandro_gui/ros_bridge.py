@@ -3,7 +3,7 @@
 Read side: topic rates (raw subscriptions, so counting costs no
 deserialisation), joint states, IMU, gamepad, per-drive health from the
 health broadcaster's DynamicJointState, the controllers' ~/diagnostics,
-/rosout. The streams (`sampled` in gui.yaml) and the diagnostics are taken by
+/rosout, and the perception node's world map while a browser shows it. The streams (`sampled` in gui.yaml) and the diagnostics are taken by
 the ticker from a node no executor spins, so their messages wake nothing. Write side: only the controller manager's own services (load,
 configure, switch, hardware lifecycle), parameter services and Trigger
 services (E-stop, clear errors, a policy's arm_handover); the same calls
@@ -44,7 +44,7 @@ from sensor_msgs.msg import Imu, JointState, Joy
 from std_msgs.msg import Float32, Float32MultiArray, String
 from std_srvs.srv import Trigger
 
-from . import gamepad
+from . import gamepad, worldmap
 from .logbook import ERROR, INFO, WARN, Logbook
 
 SENSOR_QOS = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
@@ -61,9 +61,9 @@ ROSOUT_QOS = QoSProfile(depth=200, reliability=ReliabilityPolicy.RELIABLE,
 ROS_LEVELS = {10: 10, 20: 20, 30: 30, 40: 40, 50: 50}
 HIDDEN_NODES = ("_ros2cli", "sandro_gui", "launch_ros", "transform_listener_impl")
 HEALTH_TYPE = "control_msgs/msg/DynamicJointState"
-# An OccupancyGrid's cells (-1 unknown, 0 free, 100 occupied) as the characters the page reads.
-# 90 is sandro_perception's edge of a drop.
-MAP_CELLS = bytes(0x20 if v == 255 else 0x76 if v == 90 else 0x23 if 50 <= v <= 100 else 0x2E for v in range(256))
+# The world map is read only while a browser asks for it: this long after the last
+# request the subscription goes, and with it the transfer of every new map.
+WORLD_MAP_KEEP_S = 10.0
 
 
 def make_executor():
@@ -236,6 +236,11 @@ class RosBridge:
         self._diag_raw: dict[str, tuple[bytes, float]] = {}
         self._diag_subs: dict[str, object] = {}
         self._rosout = None
+        world = cfg.get("world_map", {})
+        self.map_topic = world.get("topic", "/map")
+        self.world = worldmap.WorldMap()
+        self._map_sub = None
+        self._map_wanted = -math.inf
         self.nodes: list[str] = []
         self._listing = self._listing_hw = 0.0
 
@@ -390,6 +395,59 @@ class RosBridge:
             self.node.destroy_subscription(self._rosout)
             self._rosout = None
 
+    def _sync_map(self, now: float) -> None:
+        """Subscribe to the world map while a browser shows it; called twice a second.
+
+        The topic is latched: a new subscription gets the map as it is now. Without a
+        publisher (the perception node stopped) the map held is of no use any more.
+        """
+        want = now - self._map_wanted < WORLD_MAP_KEEP_S
+        if want and self._map_sub is None:
+            self._map_sub = self.node.create_subscription(
+                OccupancyGrid, self.map_topic, self._on_map, LATCHED_QOS, callback_group=self.group)
+        elif not want and self._map_sub is not None:
+            self.node.destroy_subscription(self._map_sub)
+            self._map_sub = None
+            self.world.clear()
+        elif want and self.world.held and self.node.count_publishers(self.map_topic) == 0:
+            self.world.clear()
+
+    def _on_map(self, message: OccupancyGrid) -> None:
+        info = message.info
+        self.world.update(message.header.frame_id, info.resolution, info.width, info.height,
+                          (info.origin.position.x, info.origin.position.y), message.data)
+
+    def world_map(self, since: int | None = None) -> dict:
+        """/map for the page's World view (GET /api/worldmap, every 2 s while it is on
+        screen): the map as local_map() gives one, with its revision and without the cells
+        when the browser has that revision; where the robot is in it and how the odom
+        frame lies in it, from the perception node's diagnostics."""
+        first = self._map_sub is None
+        self._map_wanted = time.monotonic()
+        if first:
+            # The first request starts the subscription: the latched map is there shortly.
+            self.world.wait(1.2)
+        pose, correction = worldmap.pose(self._diagnostic_values("height_profile"))
+        return {"map": self.world.answer(since), "pose": pose, "correction": correction}
+
+    def _diagnostic_values(self, name: str, max_age: float = 2.0) -> dict | None:
+        """The numbers of a node's newest diagnostics message, or None when absent or old."""
+        raw, stamp = self._diag_raw.get(name, (None, 0.0))
+        if raw is None or time.monotonic() - stamp > max_age:
+            return None
+        try:
+            message = deserialize_message(raw, DiagnosticArray)
+        except Exception:  # noqa: BLE001 - a malformed message is no data
+            return None
+        values = {}
+        for status in message.status[:1]:
+            for item in status.values:
+                try:
+                    values[item.key] = float(item.value)
+                except ValueError:
+                    pass
+        return values
+
     def _latest(self, name: str, kind, max_age: float = 1.0):
         """(message, age) of a topic's latest message, or (None, age) when absent or old."""
         stream = self.streams.get(name)
@@ -427,14 +485,12 @@ class RosBridge:
         if message is None:
             return None
         info = message.info
-        cells = bytes(message.data.tobytes() if hasattr(message.data, "tobytes")
-                      else bytes(v & 0xFF for v in message.data))
-        if len(cells) != info.width * info.height:
+        cells = worldmap.encode(message.data, info.width, info.height)
+        if cells is None:
             return None
         return {"age_s": age, "frame": message.header.frame_id, "resolution": info.resolution,
                 "width": info.width, "height": info.height,
-                "origin": [info.origin.position.x, info.origin.position.y],
-                "cells": cells.translate(MAP_CELLS).decode("ascii")}
+                "origin": [info.origin.position.x, info.origin.position.y], "cells": cells}
 
     def _health_stream(self) -> str | None:
         """The health topic that has the freshest message (the new broadcaster, or the old one)."""
@@ -467,6 +523,7 @@ class RosBridge:
     def _update_rates(self) -> None:
         """The rates of the topics the executor delivers; sample() has those of the sampled ones."""
         now = time.monotonic()
+        self._sync_map(now)
         dt = now - self._last_rates
         self._last_rates = now
         if dt <= 0:

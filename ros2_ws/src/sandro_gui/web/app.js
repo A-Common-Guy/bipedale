@@ -10,6 +10,7 @@ import * as drive from "./drive.js";
 import * as guide from "./guide.js";
 import * as software from "./software.js";
 import * as sysid from "./sysid.js";
+import * as sequence from "./sequence.js";
 
 const PAGES = { overview, run, tune, imu, drive, pad, guide, sysid, software };
 const listeners = {};
@@ -206,6 +207,7 @@ async function start() {
   } catch {
     // the stream catches up
   }
+  sequence.init(ctx);
   for (const module of Object.values(PAGES)) module.init(ctx);
   emit("log", state.logs);
   go(location.hash.slice(1) || "overview");

@@ -18,6 +18,8 @@ from .control import ArmFailed, Control, condition, owning, short_type
 from .errors import Busy
 from .launcher import build_command
 from .logbook import ERROR, Logbook
+from .logbook import WARN as LOG_WARN
+from .sequence import Hooks, Settings, Supervisor
 from .software import check as software_check
 from . import routines
 from .touch import TouchPad
@@ -381,6 +383,34 @@ class Panel:
         self.session = _new_session(None)
         self._waiting: list[str] = []
         self._action_lock = threading.Lock()
+        # Start and Recover (sequence.py): the Run page's steps, taken in order.
+        self.drive_bus = sources.get("drive_bus")
+        self._sequence_view: tuple[float, dict] | None = None
+        self.supervisor = None
+        if self.control is not None:
+            start = Settings.from_config(cfg.get("start"))
+            if not start.choices:
+                start.choices = [name for name in robot.get("controllers", [])
+                                 if name in self.teleop.get("policies", [])]
+            self._start_file = Path(paths["cache"]).parent / "start.json" if paths.get("cache") else None
+            try:
+                kept = json.loads(self._start_file.read_text())["default"]
+                if kept in start.choices:
+                    start.default = kept
+            except (AttributeError, OSError, ValueError, KeyError, TypeError):
+                pass
+            self.supervisor = Supervisor(Hooks(
+                imu=self._imu, running=self._running, diagnostics=self._diagnostics_of,
+                nodes=self._bus_nodes,
+                arm_and_start=lambda name: self._arm(self.component, {"secured": True}, name),
+                swap=lambda name: self.control.activate(name, swap=True),
+                stop_controllers=self.control.stop_all,
+                estops=lambda: self.control.estops,
+                drive_errors=self.drive_bus.errors if self.drive_bus else None,
+                clear_drives=self._clear_drives,
+                reboot_drives=self.drive_bus.reboot if self.drive_bus else None,
+                prepare=self.control.preload),
+                self.log, start)
         self._busy: str | None = None
         self._model: tuple[dict, bytes] | None = None
         self._model_error: str | None = None
@@ -454,6 +484,10 @@ class Panel:
             if self.software else None,
             "sysid": self.sysid is not None,
             "camera": self.camera is not None,
+            # For the Start confirmation: the tilts the sequence calls upright and lying.
+            "start": {"upright_rad": self.supervisor.s.upright_rad,
+                      "lying_rad": self.supervisor.s.lying_rad} if self.supervisor else None,
+            "demo": hasattr(self.ros, "demo"),
             "touch": {"max_speed": self.touch.max_speed, "timeout_s": self.touch.timeout_s,
                       "routines": [r.describe() for r in self.touch.routines.values()]}
             if self.touch else None,
@@ -501,6 +535,24 @@ class Panel:
         """The perception node's local map for the Overview's map view, or None."""
         reader = getattr(self.ros, "local_map", None)
         return reader() if reader else None
+
+    def world_map(self, since: int | None = None) -> dict:
+        """The perception node's world map for the Overview's World view, with the robot's
+        pose in it; without the cells when the browser has revision `since`."""
+        reader = getattr(self.ros, "world_map", None)
+        return reader(since) if reader else {"map": None, "pose": None, "correction": None}
+
+    def map_service(self, verb: str) -> dict:
+        """Save or clear the world map: the perception node's Trigger services."""
+        world = self.cfg.get("world_map", {})
+        service = world.get(f"{verb}_service", f"/height_profile/{verb}_map")
+        # Saving writes the whole map to the Pi's card.
+        ok, message = self._ros().trigger(service, 10.0, 1.0)
+        done = {"save": "saved", "clear": "cleared"}[verb]
+        # The node's own words with it: the file it wrote to, or why it did not.
+        text = f"world map {done if ok else 'not ' + done}" + (f": {message}" if message else "")
+        self.log.note(text) if ok else self.log.note(text, ERROR)
+        return {"ok": ok, "message": text}
 
     def _ros_slow(self) -> dict | None:
         if self.ros is None:
@@ -586,6 +638,7 @@ class Panel:
             "busy": self._busy,
             "software": self.software.summary() if self.software else None,
             "sysid": self.sysid.summary() if self.sysid else None,
+            "sequence": self.supervisor.status() if self.supervisor else None,
         }
 
     def sysid_status(self) -> dict:
@@ -670,6 +723,78 @@ class Panel:
         return {"controller": controller, "hz": float(row["value"]), "on_hz": on_hz,
                 "message": f"yaw filter {'on, %g Hz' % row['value'] if row['value'] > 0 else 'off'}"}
 
+    # Start and Recover ------------------------------------------------------
+
+    def _imu(self):
+        fast = self.ros.fast() if self.ros else None
+        imu = (fast or {}).get("imu")
+        return (imu["q"], fast.get("imu_age_s")) if imu else (None, None)
+
+    def _sequence_slow(self) -> dict:
+        """The slow snapshot for a running sequence, at most five a second: its
+        loops ask twice a turn, and a snapshot is not free on the Pi."""
+        now = time.monotonic()
+        if self._sequence_view is None or now - self._sequence_view[0] > 0.2:
+            self._sequence_view = (now, self._ros_slow() or {})
+        return self._sequence_view[1]
+
+    def _running(self) -> list[dict]:
+        ros = self._sequence_slow()
+        return [{"name": c["name"], "fault": c.get("fault")}
+                for c in ros.get("controllers", []) if c.get("owns_commands")]
+
+    def _diagnostics_of(self, name: str):
+        return (self._sequence_slow().get("diagnostics") or {}).get(name)
+
+    def _bus_nodes(self):
+        snapshot = self.can.snapshot() if self.can is not None else None
+        return snapshot.get("nodes", []) if snapshot and snapshot.get("open") else None
+
+    def _clear_drives(self) -> None:
+        """On the panel's own socket when it has one, else through the E-stop node's service."""
+        if self.drive_bus is not None:
+            self.drive_bus.clear()
+        else:
+            self._control().clear_errors()
+
+    def sequence(self, verb: str, body: dict) -> dict:
+        if self.supervisor is None:
+            raise RuntimeError("ROS is not available in this process")
+        if verb == "stop":
+            return {"message": "stopping the sequence" if self.supervisor.stop()
+                    else "no sequence is running"}
+        if verb == "default":
+            name = self.supervisor.set_default(str(body.get("controller", "")))
+            if self._start_file is not None:
+                try:
+                    self._start_file.parent.mkdir(parents=True, exist_ok=True)
+                    self._start_file.write_text(json.dumps({"default": name}))
+                except OSError as error:
+                    self.log.note(f"the default policy is not kept across restarts: {error}", LOG_WARN)
+            return {"message": f"Start ends in {name}"}
+        if verb not in ("start", "recover"):
+            raise KeyError(verb)
+        if not body.get("confirmed"):
+            raise ValueError("confirm first: the robot arms, stands up and balances by itself; "
+                             "keep the E-STOP in reach")
+        if self.launcher.status().get("state") not in ("running", "external"):
+            raise RuntimeError("the stack is not running: start it on the Run page first")
+        # One controller-manager action at a time: the sequence holds the panel's
+        # lock for as long as it runs. The E-STOP never waits for it.
+        if not self._action_lock.acquire(blocking=False):
+            raise Busy(f"{self._busy or 'another action'} is still in progress")
+        self._busy = "starting the robot" if verb == "start" else "recovering the robot"
+
+        def ended() -> None:
+            self._busy = None
+            self._action_lock.release()
+
+        try:
+            return {"job": self.supervisor.run(verb, ended)}
+        except Exception:
+            ended()
+            raise
+
     def _ros(self):
         if self.ros is None:
             raise RuntimeError("ROS is not available in this process")
@@ -702,6 +827,8 @@ class Panel:
         else:
             raise RuntimeError("ROS is not available: use the power cut-off")
         self.session["estopped"] = True
+        if self.supervisor is not None:
+            self.supervisor.stop()
         if self.sysid is not None and self.sysid.stop(emergency=True):
             message += "; the running measurement stopped"
         self.log.note("E-STOP from the panel: " + message, ERROR)
@@ -757,6 +884,8 @@ class Panel:
             return self.yaw_filter(body)
         if action == "assist":
             return self.assist(body)
+        if action in ("map/save", "map/clear"):
+            return self.map_service(action[len("map/"):])
         if action == "launch/preview":
             return {"command": shlex.join(build_command(body, self.launcher.settings))}
         if action == "launch/start":
@@ -782,6 +911,11 @@ class Panel:
                 action, f"{action.replace('/', ' ')} {name}".strip())
             with self._exclusive(label):
                 return {"message": manager[action](control)}
+        if action.startswith("sequence/"):
+            return self.sequence(action[len("sequence/"):], body)
+        if action.startswith("demo/") and hasattr(self.ros, "demo"):
+            # The synthetic robot's own actions (demo.py): its pose, a drive fault.
+            return self.ros.demo(action[len("demo/"):], body)
         if action == "params/set":
             ok, reason = self._ros().set_parameter(body["node"], body["name"], body.get("value"))
             if not ok:

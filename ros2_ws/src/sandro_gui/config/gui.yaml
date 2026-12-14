@@ -60,6 +60,24 @@ robot:
                 rl_stand_up, rl_stand_up_v2, rl_stand_up_v4, rl_fun_split, rl_fun_fast, rl_fun_one_leg, rl_fun_one_leg_long, rl_fun_show, rl_fun_stride, rl_fun_bow, rl_fun_hop_high, rl_fun_one_leg_v4, rl_agile_terrain_v7, rl_agile_terrain_v8, lqr_balancer, driving_balancer,
                 rl_flat_level_sysid, rl_flat_level_fast_sysid]
 
+# Start and Recover (sandro_gui/sequence.py), on the Drive and Run pages. Start:
+# lying, `stand_up` gets the robot up and `default` takes over once the body
+# has been within steady_rad and steady_rad_s for steady_s; held upright
+# (within upright_rad), `default` starts at once. Recover first clears the
+# drives' faults (a reboot of the drive if a clear is not enough), then starts.
+# `default` is the one of `choices` picked on the page, kept in
+# <runs_dir>/start.json; no choices: the gamepad's policies.
+start:
+  stand_up: rl_stand_up_v4
+  default: rl_agile_terrain_v6
+  choices: []
+  upright_rad: 0.35
+  lying_rad: 0.9
+  steady_rad: 0.15
+  steady_rad_s: 0.6
+  steady_s: 1.5
+  stand_timeout_s: 25.0
+
 # The Drive page: on-screen sticks, for a phone. The panel publishes them as
 # /joy while the browser keeps posting, so joy_teleop treats them as the
 # gamepad (sandro_gui/touch.py). A connected gamepad has priority.
@@ -99,6 +117,14 @@ topics:
   - {name: /drive_hints, type: std_msgs/msg/Float32MultiArray, expect_hz: 5, while: camera,
      sampled: true}
   - {name: /local_map, type: nav_msgs/msg/OccupancyGrid, expect_hz: 5, while: camera}
+# The world map the perception node keeps and grows as the robot explores
+# (sandro_perception's world.enable), for the map view's World. Not among the
+# topics above: the panel subscribes to it only while a browser shows it. The
+# two services are the Save map and Clear map buttons.
+world_map:
+  topic: /map
+  save_service: /height_profile/save_map
+  clear_service: /height_profile/clear_map
 # What the Overview's map view draws beside the topics above: the robot's
 # track, the corridor /clear_ahead looks along (sandro_perception's
 # local_map.corridor_margin_m and clear_max_m) and the camera's view.

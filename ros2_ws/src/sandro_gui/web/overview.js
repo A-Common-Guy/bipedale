@@ -216,6 +216,16 @@ function perception(slow) {
       : "Tick Depth camera on the Run page before starting the stack: odometry, the map of what the camera sees, and how far the robot can drive straight on.";
     return;
   }
+  // A perception node that keeps a world map says where the robot is in it, twice a
+  // second: the World view follows that between its own requests for the map.
+  const mapped = values.map_odom_x_m !== undefined && values.map_x_m !== undefined;
+  for (const button of worldButtons) button.hidden = !mapped;
+  if (mapped && mapView) {
+    mapView.set({ world: { map: mapView.world?.map || null,
+      pose: { x: values.map_x_m, y: values.map_y_m, yaw_deg: values.map_yaw_deg, sigma_m: values.map_sigma_m ?? null,
+        sigma_deg: values.map_sigma_deg ?? null, localized: values.map_localized !== 0 },
+      correction: { x: values.map_odom_x_m, y: values.map_odom_y_m, yaw_deg: values.map_odom_yaw_deg } } });
+  }
   const depth = values.depth_hz > 5;
   replace(state, depth ? badge("running", "ok") : badge("odometry only", "warn"));
   note.textContent = depth ? ""
@@ -249,6 +259,37 @@ async function pollMap() {
   } finally {
     mapBusy = false;
   }
+}
+
+// The world map (/map) is large and changes every few seconds at most: asked for every
+// 2 s, only while the World view shows it, and answered without its cells when the ones
+// held here are current. The panel reads the topic only while it is asked.
+let worldBusy = false, worldButtons = [];
+
+async function pollWorld() {
+  if (!visible || !perceptionOn || document.hidden || worldBusy || mapView?.mode !== "world") return;
+  worldBusy = true;
+  try {
+    const held = mapView.world?.map;
+    const answer = await ctx.api(held ? `worldmap?since=${held.revision}` : "worldmap");
+    let map = answer.map || null;
+    if (map && map.cells === undefined) map = held && held.revision === map.revision ? { ...map, cells: held.cells } : null;
+    mapView.set({ world: { map, pose: answer.pose || null, correction: answer.correction || null } });
+  } catch {
+    // The next pass asks again.
+  } finally {
+    worldBusy = false;
+  }
+}
+
+async function clearWorld() {
+  const ok = await ctx.confirm({
+    title: "Clear the world map?",
+    body: h("p", {}, "The perception node forgets every wall it has mapped and starts again from where the robot stands. A map saved to file stays until the next save, which the node also does by itself."),
+    ok: "Clear map", danger: true });
+  if (!ok) return;
+  await ctx.act("map/clear").catch(() => {});
+  pollWorld();
 }
 
 function streams(slow) {
@@ -366,23 +407,31 @@ export function init(context) {
     $("#viewer").append(h("p", { class: "empty" }, `WebGL unavailable: ${error.message}`));
   }
   mapView = new MapView($("#map"), ctx.state.info.perception || {});
-  const modes = { robot: "Robot", path: "Path" };
+  const modes = { robot: "Robot", path: "Path", world: "World" };
   const buttons = Object.entries(modes).map(([mode, label]) => {
-    const button = h("button", { class: mode === "robot" ? "on" : "", title: mode === "robot"
-      ? "The robot stays put, heading up: what is ahead of it"
-      : "The odometry's frame stays put, zoomed to the whole path: where the robot has been" }, label);
+    const button = h("button", { class: mode === "robot" ? "on" : "", title: {
+      robot: "The robot stays put, heading up: what is ahead of it",
+      path: "The odometry's frame stays put, zoomed to the whole path: where the robot has been",
+      world: "The map that stays, whole: the walls mapped so far, the robot among them, and what the camera sees now laid over it" }[mode] }, label);
     button.addEventListener("click", () => {
       buttons.forEach((b) => b.classList.toggle("on", b === button));
       mapView.set({ mode });
+      for (const entry of document.querySelectorAll("#perception .world-only")) entry.hidden = mode !== "world";
+      pollWorld();
     });
     return button;
   });
+  // Shown when the perception node keeps a world map (perception()).
+  worldButtons = [
+    h("button", { class: "small", hidden: true, title: "Write the world map to the perception node's file (world.file) now; it also saves by itself",
+      onclick: () => ctx.act("map/save").catch(() => {}) }, "Save map"),
+    h("button", { class: "small", hidden: true, title: "Forget the world map and start mapping again from here", onclick: clearWorld }, "Clear map")];
   replace($("#map-tools"), h("div", { class: "seg" }, buttons),
     h("button", { class: "small", title: "Forget the path drawn so far", onclick: () => {
       trail.points = [];
       trail.travelled = 0;
       mapView.set({ trail: trail.points });
-    } }, "Clear path"));
+    } }, "Clear path"), worldButtons);
   assistButtons = Object.fromEntries(Object.entries(ASSIST).map(([mode, label]) => {
     const button = h("button", { disabled: true, title: {
       off: "The command goes out as the sticks give it",
@@ -413,6 +462,7 @@ export function init(context) {
   $("#assist-tuning").insertBefore(h("label", { class: "check", title: "In every mode, Off too: the robot stops Cliff stop short of the edge of a drop in its track (a stair down, a kerb, a table's edge)." },
     cliffBox, "Cliff guard: stop before a drop"), $("#assist-cliff_stop_m").previousSibling);
   setInterval(pollMap, 400);
+  setInterval(pollWorld, 2000);
   camera.init(ctx);
   $("#problems-clear").addEventListener("click", () => ctx.act("problems/clear", {}, false));
   ctx.on("fast", onFast);

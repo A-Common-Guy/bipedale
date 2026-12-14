@@ -25,6 +25,8 @@ import threading
 import time
 from pathlib import Path
 
+from .drives import describe
+
 HEARTBEAT, ESTOP, MIT, ENCODER, IQ = 0x01, 0x02, 0x08, 0x09, 0x14
 COMMANDS = {0x01: "heartbeat", 0x02: "estop", 0x04: "sdo_rx", 0x05: "sdo_tx", 0x07: "axis_state",
             0x08: "mit", 0x09: "encoder", 0x0B: "controller_mode", 0x14: "iq", 0x18: "clear_errors"}
@@ -88,9 +90,15 @@ def drive_faults(nodes: list[dict]) -> list[str]:
             out.append(f"{name} {text}: clearable (E-stop or watchdog latch); arming clears it, "
                        "or Clear drive errors and Arm again")
         else:
-            out.append(f"{name} {text}: a drive fault that is not clearable from the panel; "
-                       "inspect the drive (Run log, temperature, encoder), power-cycle it once "
-                       "the cause is fixed")
+            # The heartbeat's part of the fault, by name; Recover reads the rest from the drive.
+            found = describe(error, flags)
+            if found["hold"]:
+                out.append(f"{name} {text}: {found['text']}; {found['hold']}. Recover does not "
+                           "clear this one")
+            else:
+                out.append(f"{name} {text}: {found['text']}; arming does not clear it. Recover "
+                           "(Drive or Run page) reads what the drive reports, clears it, reboots "
+                           "the drive if it keeps the fault, and starts the robot again")
     return out
 
 

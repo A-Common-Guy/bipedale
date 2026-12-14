@@ -108,6 +108,9 @@ def main(argv: list[str] | None = None) -> None:
                 sources["can"] = CanMonitor(interface, mapping)
             if can_cfg.get("estop", True):
                 sources["estop_bus"] = EstopBus(interface, sorted(mapping) or [1, 2, 3, 4, 5, 6])
+                # Recover's socket: Get_Error, Clear_Errors, Reboot (drives.py).
+                from .drives import DriveBus
+                sources["drive_bus"] = DriveBus(interface, sorted(mapping) or [1, 2, 3, 4, 5, 6])
         try:
             from .ros_bridge import RosBridge
             sources["ros"] = RosBridge(
