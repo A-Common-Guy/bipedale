@@ -19,8 +19,14 @@
 #include <std_msgs/msg/float32_multi_array.hpp>
 #include <tf2_msgs/msg/tf_message.hpp>
 
+#include <atomic>
+#include <thread>
+
+#include <std_srvs/srv/trigger.hpp>
+
 #include "sandro_perception_cpp/follower.hpp"
 #include "sandro_perception_cpp/height_profile.hpp"
+#include "sandro_perception_cpp/world_map.hpp"
 
 namespace sandro_perception {
 
@@ -30,6 +36,7 @@ namespace sandro_perception {
 class HeightProfileNode : public rclcpp::Node {
 public:
   explicit HeightProfileNode(const rclcpp::NodeOptions &options = rclcpp::NodeOptions());
+  ~HeightProfileNode() override;
 
 private:
   // Where the node's time goes: per part, the time spent since the last report.
@@ -55,6 +62,9 @@ private:
   void publish_local_map(std::int32_t sec, std::uint32_t nanosec);
   void publish_hints();
   void publish_preview(const DepthImage &image, double stamp);
+  void update_world(double stamp);
+  void publish_world();
+  bool save_world(bool wait);
 
   std::unique_ptr<HeightProfile> profile_;
   std::unique_ptr<Follower> follower_;
@@ -103,6 +113,25 @@ private:
   std_msgs::msg::Float32MultiArray hints_message_;
   LocalMap local_;
   std::vector<double> free_, drops_;
+
+  // The map that stays (world_map.hpp), C++ node only: /map, map -> odom.
+  std::unique_ptr<WorldMap> world_;
+  ScanSettings scan_settings_;
+  Scan scan_;
+  std::string map_frame_, world_file_;
+  double scan_period_{0.2}, scan_next_{0.0};
+  double world_publish_period_{2.0}, autosave_period_{30.0};
+  std::chrono::steady_clock::time_point world_published_at_{}, world_saved_at_{};
+  std::uint64_t world_published_{0}, world_saved_{0};
+  std::thread world_writer_;
+  std::atomic<bool> world_writing_{false}, world_write_failed_{false};
+  MatchReport world_report_;
+  int world_matched_{0}, world_new_{0}, world_disagreed_{0};
+  double world_ms_{0.0};
+  Occupancy occupancy_;
+  nav_msgs::msg::OccupancyGrid world_grid_;
+  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr world_publisher_;
+  rclcpp::Service<std_srvs::srv::Trigger>::SharedPtr save_service_, clear_service_;
 
   Load load_;
   bool has_hints_{false};

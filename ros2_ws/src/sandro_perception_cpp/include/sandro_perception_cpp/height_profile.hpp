@@ -101,6 +101,33 @@ struct Pose {
   double yaw{0.0};
 };
 
+// What one image shows of the walls and furniture around, out to where the
+// floor map does not reach: per image column the nearest thing standing in a
+// band above the floor, or else how far the floor is seen. The world map
+// (world_map.hpp) is made of these. C++ only: height_profile.py has no twin.
+struct ScanSettings {
+  double max_range_m{4.0};      // horizontal, from the camera
+  double low_m{0.07};           // above the floor under the wheels, at the camera
+  double rise{0.02};            // and this much more per metre of range (pitch errors)
+  double high_m{0.50};          // what the robot passes under is no obstacle
+  double floor_m{0.04};         // floor: within this of the floor, plus `rise` per metre
+  double bin_m{0.10};
+  int min_points{3};            // pixels of one column in one bin
+};
+
+struct Scan {
+  struct Ray {
+    float x, y;                 // the hit, or the end of the clear view, in odom
+    float range;                // horizontal, from the camera
+    bool hit;
+  };
+  bool valid{false};
+  double t{0.0};
+  double x{0.0}, y{0.0}, yaw{0.0};   // the body origin in odom when the image was taken
+  double eye_x{0.0}, eye_y{0.0};     // the camera there
+  std::vector<Ray> rays;
+};
+
 // (x toward the outer pivot, y down from the pivot line) of the axle; false
 // when the angles do not close the five-bar.
 bool leg_forward_kinematics(double theta_inner, double theta_outer, const Body &body,
@@ -140,6 +167,8 @@ public:
   const std::vector<double> &last_points();
   // A plane through the floor points of the last image 0.6-1.6 m ahead.
   FloorFit last_fit();
+  // The last image given to add_depth as a scan; false when there is none.
+  bool last_scan(const ScanSettings &settings, Scan *out);
 
   const Settings &settings() const { return s_; }
   bool has_time() const { return has_time_; }
@@ -232,6 +261,14 @@ private:
   bool points_ready_{false};
   FloorFit fit_;
   bool fit_ready_{true};
+
+  // The last image's pose and size, for last_scan().
+  bool scan_ready_{false};
+  double scan_t_{0.0}, scan_reference_{0.0};
+  Origin scan_pose_{};
+  int scan_rows_{0}, scan_columns_{0};
+  std::vector<std::int32_t> scan_count_, scan_floor_;
+  std::vector<float> scan_sum_x_, scan_sum_y_;
 
   // local_map's and clear_fan's tables.
   mutable std::vector<double> step_;

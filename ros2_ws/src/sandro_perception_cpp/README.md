@@ -7,6 +7,10 @@ ported, how it is held against the Python original and what it costs:
 
 - `include/`, `src/height_profile.cpp`, `src/follower.cpp`: the estimator, no ROS
   (`sandro_perception/height_profile.py` and `follow.py`, line by line).
+- `include/.../world_map.hpp`, `src/world_map.cpp`: the map that stays and the
+  robot's place in it (`/map`, `map` -> `odom`), C++ only, no ROS;
+  `test/test_world.cpp` and `test/world_sim.hpp` try it on a simulated room,
+  `tools/world_bench.cpp` times it (`ros2 run sandro_perception_cpp world_bench`).
 - `src/height_profile_node.cpp`, `src/main.cpp`: the node (`node.py`), as the
   component `sandro_perception::HeightProfileNode` and the executable
   `height_profile`.

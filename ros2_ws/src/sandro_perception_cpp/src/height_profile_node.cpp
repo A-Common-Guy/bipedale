@@ -184,6 +184,65 @@ HeightProfileNode::HeightProfileNode(const rclcpp::NodeOptions &options)
   tf_message_.transforms.resize(1);
   tf_message_.transforms[0].header.frame_id = odom_frame_;
   tf_message_.transforms[0].child_frame_id = base_frame_;
+  // The map that stays: the walls around, out to world.scan.max_range_m, in a
+  // frame the odometry's drift does not move (world_map.hpp).
+  if (declare_parameter<bool>("world.enable", true)) {
+    WorldSettings world;
+    world.cell_m = number("world.cell_m", world.cell_m);
+    world.far_m = number("world.draw_range_m", world.far_m);
+    world.depth_noise = number("world.depth_noise", world.depth_noise);
+    world.drift_m2_per_m = number("world.drift.m2_per_m", world.drift_m2_per_m);
+    world.drift_rad2_per_m = number("world.drift.rad2_per_m", world.drift_rad2_per_m);
+    world.drift_rad2_per_rad = number("world.drift.rad2_per_rad", world.drift_rad2_per_rad);
+    world.drift_rad2_per_s = number("world.drift.rad2_per_s", world.drift_rad2_per_s);
+    scan_settings_.max_range_m = number("world.scan.max_range_m", scan_settings_.max_range_m);
+    scan_settings_.low_m = number("world.scan.low_m", scan_settings_.low_m);
+    scan_settings_.high_m = number("world.scan.high_m", scan_settings_.high_m);
+    scan_settings_.rise = number("world.scan.rise", scan_settings_.rise);
+    const double scan_hz = number("world.scan.hz", 5.0);
+    scan_period_ = 1.0 / std::max(scan_hz, 0.1);
+    const double publish_hz = number("world.publish_hz", 0.5);
+    world_publish_period_ = publish_hz > 0.0 ? 1.0 / publish_hz : -1.0;
+    autosave_period_ = number("world.autosave_s", 30.0);
+    map_frame_ = text("world.frame", "map");
+    world_file_ = text("world.file", "");
+    world_ = std::make_unique<WorldMap>(world);
+    if (!world_file_.empty()) {
+      if (world_->load(world_file_, number("world.start_sigma_m", 0.35),
+                       number("world.start_sigma_rad", 0.3))) {
+        RCLCPP_INFO(get_logger(), "world map: %zu chunks from %s; finding the robot in it",
+                    world_->chunks(), world_file_.c_str());
+      } else {
+        RCLCPP_INFO(get_logger(), "world map: none at %s yet, starting an empty one",
+                    world_file_.c_str());
+      }
+      world_saved_ = world_->revision();
+    }
+    world_publisher_ = create_publisher<nav_msgs::msg::OccupancyGrid>(
+        text("topics.map", "/map"), rclcpp::QoS(1).reliable().transient_local());
+    world_grid_.header.frame_id = map_frame_;
+    world_grid_.info.origin.orientation.w = 1.0;
+    save_service_ = create_service<std_srvs::srv::Trigger>(
+        "~/save_map", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
+                             std_srvs::srv::Trigger::Response::SharedPtr response) {
+          response->success = save_world(true);
+          response->message = world_file_.empty() ? "world.file is not set" : world_file_;
+        });
+    clear_service_ = create_service<std_srvs::srv::Trigger>(
+        "~/clear_map", [this](const std_srvs::srv::Trigger::Request::SharedPtr,
+                              std_srvs::srv::Trigger::Response::SharedPtr response) {
+          world_->clear();
+          response->success = true;
+          response->message = "the map starts again from here";
+        });
+    if (tf_) {
+      tf_message_.transforms.resize(2);
+      tf_message_.transforms[1].header.frame_id = map_frame_;
+      tf_message_.transforms[1].child_frame_id = odom_frame_;
+      tf_message_.transforms[1].transform.rotation.w = 1.0;
+    }
+    world_published_at_ = world_saved_at_ = std::chrono::steady_clock::now();
+  }
   local_map_ = create_publisher<nav_msgs::msg::OccupancyGrid>(text("topics.local_map", "/local_map"), 1);
   clear_ = create_publisher<std_msgs::msg::Float32>(text("topics.clear_ahead", "/clear_ahead"), 5);
   drive_hints_ = create_publisher<std_msgs::msg::Float32MultiArray>(
@@ -195,6 +254,92 @@ HeightProfileNode::HeightProfileNode(const rclcpp::NodeOptions &options)
               "down (C++ node)",
               odom_frame_.c_str(), base_frame_.c_str(), depth_topic.c_str(), mount.x_m,
               degrees(mount.pitch_rad));
+}
+
+HeightProfileNode::~HeightProfileNode() {
+  if (world_ && world_->revision() != world_saved_) {
+    save_world(true);
+  } else if (world_writer_.joinable()) {
+    world_writer_.join();
+  }
+}
+
+// The map to its file. The bytes are taken here; the disk is another thread's
+// business unless `wait` (an SD card can take 0.2 s, eight odometry periods).
+bool HeightProfileNode::save_world(const bool wait) {
+  if (!world_ || world_file_.empty()) {
+    return false;
+  }
+  world_saved_at_ = std::chrono::steady_clock::now();
+  if (world_writing_.load() && !wait) {
+    return true;                      // the last one is still being written: next time
+  }
+  if (world_writer_.joinable()) {
+    world_writer_.join();
+  }
+  if (world_write_failed_.exchange(false)) {
+    RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 60000, "world map: cannot write %s",
+                         world_file_.c_str());
+  }
+  auto bytes = std::make_shared<std::string>();
+  world_->serialize(bytes.get());
+  world_saved_ = world_->revision();
+  if (wait) {
+    return WorldMap::write(world_file_, *bytes);
+  }
+  world_writing_.store(true);
+  world_writer_ = std::thread([this, bytes, path = world_file_] {
+    if (!WorldMap::write(path, *bytes)) {
+      world_write_failed_.store(true);
+    }
+    world_writing_.store(false);
+  });
+  return true;
+}
+
+// The last image as a scan into the world map, world.scan.hz times a second.
+void HeightProfileNode::update_world(const double stamp) {
+  if (stamp < scan_next_ && stamp > scan_next_ - 2.0 * scan_period_) {
+    return;
+  }
+  scan_next_ = stamp + scan_period_ - 0.02;
+  const auto started = Load::Clock::now();
+  if (profile_->last_scan(scan_settings_, &scan_)) {
+    world_report_ = world_->add_scan(scan_);
+    world_matched_ += world_report_.result == MatchReport::Result::kMatched;
+    world_new_ += world_report_.result == MatchReport::Result::kNew;
+    world_disagreed_ += world_report_.result == MatchReport::Result::kDisagreed;
+  }
+  world_ms_ = 1e3 * seconds_since(started);
+  load_.add("world", started);
+}
+
+void HeightProfileNode::publish_world() {
+  const auto now_steady = std::chrono::steady_clock::now();
+  if (!world_file_.empty() && autosave_period_ > 0.0 && world_->revision() != world_saved_ &&
+      std::chrono::duration<double>(now_steady - world_saved_at_).count() >= autosave_period_) {
+    const auto started = Load::Clock::now();
+    save_world(false);
+    load_.add("world", started);
+  }
+  if (world_publish_period_ <= 0.0 || world_->revision() == world_published_ ||
+      std::chrono::duration<double>(now_steady - world_published_at_).count() < world_publish_period_) {
+    return;
+  }
+  const auto started = Load::Clock::now();
+  world_published_ = world_->revision();
+  world_published_at_ = now_steady;
+  world_->occupancy(&occupancy_);
+  world_grid_.header.stamp = now();
+  world_grid_.info.map_load_time = world_grid_.header.stamp;
+  world_grid_.info.resolution = static_cast<float>(occupancy_.cell_m);
+  world_grid_.info.width = static_cast<std::uint32_t>(occupancy_.width);
+  world_grid_.info.height = static_cast<std::uint32_t>(occupancy_.height);
+  world_grid_.info.origin.position.x = occupancy_.origin_x;
+  world_grid_.info.origin.position.y = occupancy_.origin_y;
+  world_grid_.data = occupancy_.cells;
+  world_publisher_->publish(world_grid_);
+  load_.add("world", started);
 }
 
 void HeightProfileNode::on_timer() {
@@ -282,6 +427,15 @@ void HeightProfileNode::publish_odometry(const std::int32_t sec, const std::uint
     transform.transform.translation.y = pose.position[1];
     transform.transform.translation.z = pose.position[2];
     transform.transform.rotation = o;
+    if (world_) {
+      const Pose2 &correction = world_->correction();
+      auto &lift = tf_message_.transforms[1];
+      lift.header.stamp = odom.header.stamp;
+      lift.transform.translation.x = correction.x;
+      lift.transform.translation.y = correction.y;
+      lift.transform.rotation.z = std::sin(correction.yaw / 2);
+      lift.transform.rotation.w = std::cos(correction.yaw / 2);
+    }
     tf_->publish(tf_message_);
   }
 }
@@ -417,6 +571,9 @@ void HeightProfileNode::on_depth(const sensor_msgs::msg::Image::ConstSharedPtr &
   }
   process_ms_ = 1e3 * seconds_since(started);
   image_age_ms_ = 1e3 * age;
+  if (world_) {
+    update_world(stamp);
+  }
   depth_stamps_.erase(std::remove_if(depth_stamps_.begin(), depth_stamps_.end(),
                                      [stamp](const double t) { return !(t > stamp - 2.0); }),
                       depth_stamps_.end());
@@ -508,6 +665,31 @@ void HeightProfileNode::on_diagnostics() {
       values.emplace_back("cells", cells_);
       values.emplace_back("drop_ahead_m", drop_ahead_);
     }
+  }
+  if (world_) {
+    publish_world();
+    // Where the robot is in the map, and how the last scans sat on it.
+    const Pose pose = profile_->pose(base_in_imu_);
+    const Pose2 in_map = world_->to_map({pose.position[0], pose.position[1], pose.yaw});
+    const Pose2 &correction = world_->correction();
+    const auto &covariance = world_->covariance();
+    values.emplace_back("map_x_m", in_map.x);
+    values.emplace_back("map_y_m", in_map.y);
+    values.emplace_back("map_yaw_deg", degrees(in_map.yaw));
+    values.emplace_back("map_odom_x_m", correction.x);
+    values.emplace_back("map_odom_y_m", correction.y);
+    values.emplace_back("map_odom_yaw_deg", degrees(correction.yaw));
+    values.emplace_back("map_sigma_m", std::sqrt(std::max(covariance[0], covariance[4])));
+    values.emplace_back("map_sigma_deg", degrees(std::sqrt(covariance[8])));
+    values.emplace_back("map_localized", world_->localized() ? 1.0 : 0.0);
+    values.emplace_back("map_matched", world_matched_);
+    values.emplace_back("map_new", world_new_);
+    values.emplace_back("map_disagreed", world_disagreed_);
+    values.emplace_back("map_hits", world_report_.hits);
+    values.emplace_back("map_inliers", world_report_.inliers);
+    values.emplace_back("map_chunks", static_cast<double>(world_->chunks()));
+    values.emplace_back("map_ms", world_ms_);
+    world_matched_ = world_new_ = world_disagreed_ = 0;
   }
   if (profile_->images() > 0) {
     const FloorFit fit = profile_->last_fit();

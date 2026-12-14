@@ -236,3 +236,6 @@ height_profile:
   ros__parameters:
     imu:
       roll_offset_rad: 0.016
+    world:
+      # The robot's map of the house, kept between runs (perception.yaml, world).
+      file: /workspaces/sandro/world.swmap

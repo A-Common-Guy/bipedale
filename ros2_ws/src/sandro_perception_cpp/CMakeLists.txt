@@ -20,6 +20,7 @@ find_package(rclcpp REQUIRED)
 find_package(rclcpp_components REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(std_srvs REQUIRED)
 find_package(tf2_msgs REQUIRED)
 find_package(Eigen3 REQUIRED NO_MODULE)
 
@@ -27,6 +28,7 @@ find_package(Eigen3 REQUIRED NO_MODULE)
 add_library(sandro_perception_core STATIC
   src/follower.cpp
   src/height_profile.cpp
+  src/world_map.cpp
 )
 set_target_properties(sandro_perception_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(sandro_perception_core PUBLIC
@@ -41,7 +43,7 @@ target_include_directories(sandro_perception_node PUBLIC
   $<INSTALL_INTERFACE:include>)
 target_link_libraries(sandro_perception_node sandro_perception_core)
 ament_target_dependencies(sandro_perception_node
-  diagnostic_msgs nav_msgs rclcpp rclcpp_components sensor_msgs std_msgs tf2_msgs)
+  diagnostic_msgs nav_msgs rclcpp rclcpp_components sensor_msgs std_msgs std_srvs tf2_msgs)
 rclcpp_components_register_nodes(sandro_perception_node "sandro_perception::HeightProfileNode")
 
 # And alone in its process, under the Python executable's name.
@@ -53,11 +55,16 @@ ament_target_dependencies(height_profile rclcpp)
 add_executable(replay src/replay.cpp)
 target_link_libraries(replay sandro_perception_core)
 
+# What the world map costs per scan, on the same simulated room as its test.
+add_executable(world_bench tools/world_bench.cpp)
+target_include_directories(world_bench PRIVATE test)
+target_link_libraries(world_bench sandro_perception_core)
+
 install(TARGETS sandro_perception_node
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin)
-install(TARGETS height_profile replay DESTINATION lib/${PROJECT_NAME})
+install(TARGETS height_profile replay world_bench DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY include/ DESTINATION include)
 install(FILES README.md DESTINATION share/${PROJECT_NAME})
 
@@ -65,6 +72,9 @@ if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
   ament_add_gtest(test_sandro_perception_core test/test_core.cpp)
   target_link_libraries(test_sandro_perception_core sandro_perception_core)
+  # The world map on a simulated room (test/world_sim.hpp).
+  ament_add_gtest(test_sandro_perception_world test/test_world.cpp)
+  target_link_libraries(test_sandro_perception_world sandro_perception_core)
 
   # Both implementations on the same inputs (the traces come from
   # sandro_perception's rendered-depth harness, found beside this package).

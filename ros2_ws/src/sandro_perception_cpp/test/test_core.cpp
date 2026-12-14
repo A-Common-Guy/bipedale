@@ -207,3 +207,43 @@ TEST(Follower, LegsInFrontAreTakenAndAWallIsNot) {
   }
   EXPECT_FALSE(nobody.target(walled.time(), 0.0, 0.0, 0.0).valid);
 }
+
+TEST(Scan, TheScanSeesAWallBeyondTheFloorMap) {
+  // A wall across the view 3 m ahead, further than the floor map reaches, and
+  // a box nearer on the left that hides part of it.
+  sp::HeightProfile profile;
+  const std::vector<Box> boxes{{3.0, 3.3, -4.0, 4.0, 1.0}, {1.2, 1.5, 0.3, 0.7, 0.3}};
+  stand(profile, boxes, 3);
+  sp::Scan scan;
+  ASSERT_TRUE(profile.last_scan(sp::ScanSettings(), &scan));
+  int wall = 0, box = 0, other = 0, clear = 0;
+  for (const sp::Scan::Ray &ray : scan.rays) {
+    if (!ray.hit) {
+      ++clear;
+    } else if (std::fabs(ray.x - 3.0) < 0.06) {
+      ++wall;
+    } else if (std::fabs(ray.x - 1.2) < 0.05 && ray.y > 0.25 && ray.y < 0.75) {
+      ++box;
+    } else {
+      ++other;
+    }
+  }
+  EXPECT_GT(wall, 120);          // of 212 columns
+  EXPECT_GT(box, 15);
+  EXPECT_LE(other, 6);           // the box's edges, mixed with the wall behind
+  EXPECT_NEAR(scan.yaw, 0.0, 1e-9);
+  EXPECT_NEAR(scan.eye_x - scan.x, profile.settings().mount.x_m, 1e-6);
+
+  // Nothing standing anywhere: the floor seen to its end, no hit.
+  sp::HeightProfile open_floor;
+  stand(open_floor, {}, 3);
+  ASSERT_TRUE(open_floor.last_scan(sp::ScanSettings(), &scan));
+  int hits = 0;
+  double reach = 0.0;
+  for (const sp::Scan::Ray &ray : scan.rays) {
+    hits += ray.hit;
+    reach = std::max<double>(reach, ray.range);
+  }
+  EXPECT_EQ(hits, 0);
+  EXPECT_GT(reach, 2.0);         // the floor is seen as far as its bins fill
+}

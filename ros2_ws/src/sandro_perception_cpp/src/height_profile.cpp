@@ -312,10 +312,17 @@ int HeightProfile::add_depth(const double t, const DepthImage &image, const doub
     }
   }
   if (!any) {
+    scan_ready_ = false;
     return 0;
   }
 
   const double reference = (floor_[0] + floor_[1]) / 2;
+  scan_ready_ = true;
+  scan_t_ = t;
+  scan_reference_ = reference;
+  scan_pose_ = pose;
+  scan_rows_ = rows;
+  scan_columns_ = columns;
   const double cell = s_.cell_m;
   const int n = n_;
   const double half = 0.5 * n * cell - cell;
@@ -509,6 +516,113 @@ FloorFit HeightProfile::last_fit() {
   fit_.offset = solution[2] - 1.1 * solution[0];
   fit_.points = used;
   return fit_;
+}
+
+// The scan ------------------------------------------------------------------
+
+bool HeightProfile::last_scan(const ScanSettings &c, Scan *out) {
+  out->valid = false;
+  out->rays.clear();
+  if (!scan_ready_ || c.bin_m <= 0.0 || c.max_range_m <= c.bin_m) {
+    return false;
+  }
+  const auto &r = scan_pose_.r;
+  const Mount &mount = s_.mount;
+  const double eye_x = r[0] * mount.x_m + r[1] * mount.y_m + r[2] * mount.z_m + scan_pose_.x;
+  const double eye_y = r[3] * mount.x_m + r[4] * mount.y_m + r[5] * mount.z_m + scan_pose_.y;
+  const double eye_up =
+      r[6] * mount.x_m + r[7] * mount.y_m + r[8] * mount.z_m + scan_pose_.z - scan_reference_;
+  const int bins = static_cast<int>(std::ceil(c.max_range_m / c.bin_m));
+  const int columns = scan_columns_, rows = scan_rows_;
+  const std::size_t slots = static_cast<std::size_t>(columns) * bins;
+  scan_count_.assign(slots, 0);
+  scan_floor_.assign(slots, 0);
+  scan_sum_x_.assign(slots, 0.0F);
+  scan_sum_y_.assign(slots, 0.0F);
+  const float min_range = static_cast<float>(s_.min_range_m);
+  const float r0 = static_cast<float>(r[0]), r1 = static_cast<float>(r[1]),
+              r2 = static_cast<float>(r[2]), r3 = static_cast<float>(r[3]),
+              r4 = static_cast<float>(r[4]), r5 = static_cast<float>(r[5]),
+              r6 = static_cast<float>(r[6]), r7 = static_cast<float>(r[7]),
+              r8 = static_cast<float>(r[8]);
+  const float up0 = static_cast<float>(eye_up);
+  const float low = static_cast<float>(c.low_m), high = static_cast<float>(c.high_m),
+              rise = static_cast<float>(c.rise), flat = static_cast<float>(c.floor_m);
+  const float per_bin = static_cast<float>(1.0 / c.bin_m);
+  const float limit = static_cast<float>(c.max_range_m * c.max_range_m);
+  std::size_t p = 0;
+  for (int row = 0; row < rows; ++row) {
+    for (int column = 0; column < columns; ++column, ++p) {
+      const float d = depth_[p];
+      if (!(d > min_range)) {
+        continue;
+      }
+      const float px = ray_x_[p] * d, py = ray_y_[p] * d, pz = ray_z_[p] * d;
+      const float wx = r0 * px + r1 * py + r2 * pz, wy = r3 * px + r4 * py + r5 * pz;
+      const float square = wx * wx + wy * wy;
+      if (!(square < limit)) {
+        continue;
+      }
+      const float range = std::sqrt(square);
+      const float up = r6 * px + r7 * py + r8 * pz + up0;
+      const float slack = rise * range;
+      const std::size_t slot =
+          static_cast<std::size_t>(column) * bins + static_cast<std::size_t>(range * per_bin);
+      if (up > low + slack && up < high) {
+        ++scan_count_[slot];
+        scan_sum_x_[slot] += wx;
+        scan_sum_y_[slot] += wy;
+      } else if (std::fabs(up) <= flat + slack) {
+        ++scan_floor_[slot];
+      }
+    }
+  }
+  out->rays.reserve(static_cast<std::size_t>(columns));
+  for (int column = 0; column < columns; ++column) {
+    const std::size_t first = static_cast<std::size_t>(column) * bins;
+    int hit = -1, floor = -1;
+    for (int bin = 0; bin < bins; ++bin) {
+      if (scan_count_[first + bin] >= c.min_points) {
+        hit = bin;
+        break;
+      }
+      if (scan_floor_[first + bin] >= 2) {
+        floor = bin;
+      }
+    }
+    Scan::Ray ray;
+    if (hit >= 0) {
+      const float number = static_cast<float>(scan_count_[first + hit]);
+      const float wx = scan_sum_x_[first + hit] / number, wy = scan_sum_y_[first + hit] / number;
+      ray.x = static_cast<float>(eye_x + wx);
+      ray.y = static_cast<float>(eye_y + wy);
+      ray.range = std::hypot(wx, wy);
+      ray.hit = true;
+    } else if (floor >= 0) {
+      // The view along this column is clear to the far side of that bin: the
+      // direction is the column's own (its middle row's ray, laid flat).
+      const std::size_t middle =
+          static_cast<std::size_t>(rows / 2) * columns + static_cast<std::size_t>(column);
+      const float bx = ray_x_[middle], by = ray_y_[middle], bz = ray_z_[middle];
+      const float wx = r0 * bx + r1 * by + r2 * bz, wy = r3 * bx + r4 * by + r5 * bz;
+      const float norm = std::max(std::hypot(wx, wy), 1e-6F);
+      ray.range = static_cast<float>((floor + 1) * c.bin_m);
+      ray.x = static_cast<float>(eye_x + wx / norm * ray.range);
+      ray.y = static_cast<float>(eye_y + wy / norm * ray.range);
+      ray.hit = false;
+    } else {
+      continue;
+    }
+    out->rays.push_back(ray);
+  }
+  out->t = scan_t_;
+  out->x = scan_pose_.x;
+  out->y = scan_pose_.y;
+  out->yaw = std::atan2(r[3], r[0]);
+  out->eye_x = eye_x;
+  out->eye_y = eye_y;
+  out->valid = !out->rays.empty();
+  return out->valid;
 }
 
 // The local map ------------------------------------------------------------

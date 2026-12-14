@@ -53,6 +53,61 @@ the 300 Hz topics are sampled at 50 Hz without waking an executor.
   ignored. The thresholds are from rendered depth
   (`test/test_height_profile.py`), not tuned on the robot yet.
 
+## The map that stays
+
+The local map forgets after 8 s and moves with the odometry's drift. Beside
+it the C++ node keeps a **world map** (`sandro_perception_cpp/world_map.hpp`,
+`world.*` in `config/perception.yaml`; the Python node does not have it):
+
+| topic | what |
+| --- | --- |
+| `/map` | `nav_msgs/OccupancyGrid` in `map`, 5 cm cells, latched, when it has changed (at most every 2 s): free / occupied / unknown, as large as the robot has been |
+| tf `map` -> `odom` | the odometry's drift, taken out: with `odom` -> `base_link` the robot's place in the map |
+| `~/save_map`, `~/clear_map` | `std_srvs/Trigger`: write `world.file` now; start the map again from here |
+
+- **The scan.** Five times a second the depth image is read once more, as a
+  scan: per image column the nearest thing standing 7-50 cm above the floor,
+  out to 4 m (the floor map stops at 1.8 m), or else how far the floor is
+  seen. What the robot passes under is no wall.
+- **The match.** The scan is laid on the map made so far to find where the
+  robot must be for the two to agree. The odometry carries the pose between
+  scans and says how far it can have gone wrong since (a covariance: the
+  search is three sigma wide, 10 cm and 2 degrees when all is well, 1.2 m and
+  35 degrees when lost). A wall tells the pose across itself only: along a
+  bare wall or a corridor the pose stays the odometry's, and its sigma there
+  grows until something else comes into view.
+- **The drawing.** Then the scan is drawn in: the cells the view passed
+  through a little more free, the hit's cell more occupied. Someone standing
+  in the room is drawn and, seen through later, forgotten. Hits beyond 3 m are
+  matched but not drawn (stereo depth is 6 cm out at 3 m, 11 cm at 4 m). When
+  the scan fits less than 30 % of the ground the map knows, nothing is drawn
+  and the search widens.
+- **Kept between runs.** With `world.file` set (the robot's is, in
+  `sandro_real_overrides.yaml`) the map is written every 30 s, off the node's
+  thread, and read at start. The robot is then looked for within 0.35 m and
+  17 degrees of where it stood when the file was written, and draws nothing
+  until walls in two directions have agreed (`map_localized` in
+  `~/diagnostics`): park it where it will start, or turn it on the spot.
+- **What it costs** on the Pi 4 (2026-12-14, `tools/world_bench.cpp` and the
+  node with the real camera, drives off): the scan 0.8 ms, match and drawing
+  3.2 ms, the first match in a loaded map 8 ms; as a node 1 % of a core, the
+  whole node 10 %.
+- **What it does, simulated** (`test/test_world.cpp`: a 6 x 5 m room with
+  furniture, an odometry 3 % long whose heading drifts a degree a minute and
+  turns 0.5 % too far): after four laps the odometry is 0.31 m and 8.6
+  degrees out, the pose in the map 0.13 m and 2.5 degrees; after 40 laps 2.5 m
+  and 84 degrees against 0.25 m and 2 degrees. Found again in the saved map
+  from 0.3 m and 12 degrees off: 3 cm.
+- **Limits.** Not driven on the robot yet: the thresholds are from the
+  simulation, whose scans have the camera's field of view and noise but not
+  its failures (glass, black furniture, sunlight). One grid, no pose graph: a
+  drift that grew where nothing known was in view (a long corridor, a loop
+  through new rooms) is closed in the pose on return, not smoothed out of what
+  was drawn meanwhile; and the grid follows what is matched to it, 0.2 m in a
+  quarter of an hour of laps in the simulation. Drops are not in it (the
+  cliff guard uses the local map). Wheels spinning in the air still count as
+  travel. Nothing drives by it yet.
+
 ## The floor map
 
 The terrain profile for the policies (`/terrain_profile`, the floor height at
@@ -151,6 +206,7 @@ process with the camera driver.
   `local_map` with the drops, `clear_fan` in both modes, the pose, the floor
   fit, the points kept for the follower, `follow.py`, and all of `node.py`
   (`~/depth_preview` and the load figures included).
+- **Only here:** the world map above (`world_map.cpp`, `HeightProfile::last_scan`).
 - **Not ported:** `HeightProfile.profile()`, the old terrain profile, which the
   robot no longer publishes; `sandro_rl`'s evaluator, `replay_profile.py` and
   the tests keep using the Python core.

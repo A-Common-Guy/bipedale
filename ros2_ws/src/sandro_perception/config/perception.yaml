@@ -92,3 +92,43 @@ height_profile:
       gate_half_m: 0.35
       max_width_m: 0.7
       search_s: 3.0
+    world:
+      # The map that stays (sandro_perception_cpp/world_map.hpp; the C++ node
+      # only): /map, a nav_msgs/OccupancyGrid of 5 cm cells in the frame
+      # `map`, and the transform map -> odom, which takes the odometry's drift
+      # out. Five times a second the depth image is read as a scan: per image
+      # column the nearest thing standing scan.low_m to scan.high_m above the
+      # floor, out to scan.max_range_m; the scan is laid on the map to correct
+      # the pose, then drawn into it (hits out to draw_range_m only: further,
+      # stereo depth is too noisy to draw with, still good to match with).
+      # Costs 4 ms a scan on the Pi. ~/diagnostics map_*: the pose in the map,
+      # its sigma, how the last scans matched.
+      enable: true
+      frame: map
+      cell_m: 0.05
+      publish_hz: 0.5           # /map, when it has changed (latched); 0: never
+      # Where the map is kept between runs: read at start (the robot is then
+      # looked for within start_sigma of where it stood when the file was
+      # written, and nothing is drawn until it is found), written every
+      # autosave_s and on ~/save_map. Empty: the map lives as long as the node.
+      # ~/clear_map starts it again from here.
+      file: ""
+      autosave_s: 30.0
+      start_sigma_m: 0.35
+      start_sigma_rad: 0.3
+      draw_range_m: 3.0
+      depth_noise: 0.007        # a hit's range error, m per m^2: 424 px wide, 50 mm baseline
+      scan:
+        hz: 5.0
+        max_range_m: 4.0
+        low_m: 0.07             # plus `rise` m per m of range (mount pitch errors)
+        rise: 0.02
+        high_m: 0.50            # what the robot passes under is no wall
+      drift:
+        # How far the odometry may have gone wrong since the last match:
+        # variances added per metre driven, radian turned and second. The
+        # match is searched three sigma wide.
+        m2_per_m: 0.001
+        rad2_per_m: 0.00002
+        rad2_per_rad: 0.0001
+        rad2_per_s: 0.000004
