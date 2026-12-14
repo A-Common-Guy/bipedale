@@ -194,6 +194,20 @@ class Supervisor:
             self.sleep(min(0.1, max(end - self.clock(), 0.0)))
         self._check()
 
+    def _listed(self, name: str | None, seconds: float = 3.0) -> bool:
+        """Waits for the controller list to show `name` owning the drives (None:
+        nothing owning them). The list is polled about once a second, so just
+        after a start or a stop it still tells the state before."""
+        end = self.clock() + seconds
+        while True:
+            self._check()
+            names = [c["name"] for c in self.h.running()]
+            if (name in names) if name is not None else not names:
+                return True
+            if self.clock() >= end:
+                return False
+            self.sleep(0.2)
+
     # Start ----------------------------------------------------------------
 
     def _tilt(self) -> float:
@@ -211,6 +225,7 @@ class Supervisor:
             self._step(f"stopping {', '.join(c['name'] for c in fallen)} "
                        f"({fallen[0]['fault']['text']})")
             self.h.stop_controllers()
+            self._listed(None)
             running = []
         names = [c["name"] for c in running]
         if s.default in names:
@@ -243,6 +258,8 @@ class Supervisor:
             self.h.prepare(s.default)
         self._step(f"down (tilt {math.degrees(tilt):.0f} deg): arming and starting {s.stand_up}")
         self.h.arm_and_start(s.stand_up)
+        if not self._listed(s.stand_up):
+            raise RuntimeError(f"{s.stand_up} did not start (the log says why)")
         self._stand_then_hand_over()
 
     def _stand_then_hand_over(self) -> None:
@@ -338,6 +355,7 @@ class Supervisor:
             return
         self._step("stopping the controllers")
         self.h.stop_controllers()
+        self._listed(None)
         if nodes is None:
             # No view of the bus (simulation, or the monitor is off): clear blind.
             if self.h.clear_drives is not None:

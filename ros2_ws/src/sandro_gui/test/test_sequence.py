@@ -45,6 +45,8 @@ class Robot:
         self.registers = {}
         self.imu_age = 0.02
         self.rises = True
+        self.lag = 0.0              # the controller list is this old, as the panel's poll is
+        self.history = [(0.0, None, None)]
 
     # time
     def clock(self):
@@ -61,7 +63,11 @@ class Robot:
         return quaternion(self.pitch), self.imu_age
 
     def running(self):
-        return [{"name": self.active, "fault": self.fault}] if self.active else []
+        if self.history[-1][1:] != (self.active, self.fault):
+            self.history.append((self.t, self.active, self.fault))
+        _, active, fault = ([self.history[0]] + [h for h in self.history[1:]
+                                                 if h[0] <= self.t - self.lag])[-1]
+        return [{"name": active, "fault": fault}] if active else []
 
     def diagnostics(self, name):
         if name != self.active:
@@ -374,7 +380,9 @@ def test_the_demo_robot_lying_is_started_through_its_stand_up_policy(demo_panel)
     stand_up, default = panel.supervisor.s.stand_up, panel.supervisor.s.default
     assert tilt_of(panel._imu()[0]) < 0.1                   # it begins held upright
     panel.act("demo/pose", {"pose": "lying"})
-    assert tilt_of(panel._imu()[0]) == pytest.approx(1.5, abs=0.1)
+    # Not pytest.approx: its first use imports numpy, which the demo panel's
+    # thread may be importing at that moment.
+    assert abs(tilt_of(panel._imu()[0]) - 1.5) < 0.1
     job = panel.act("sequence/start", {"confirmed": True})["job"]
     assert job["kind"] == "start" and job["state"] == "running" and job["target"] == default
     job = finished(panel)
@@ -474,3 +482,24 @@ def test_a_sequence_asks_for_the_confirmation_runs_alone_and_ends_on_the_estop(d
     monkeypatch.setattr(panel, "ros", object())
     with pytest.raises(KeyError):
         panel.act("demo/pose", {"pose": "lying"})
+
+
+def test_a_controller_list_a_second_old_does_not_read_as_a_stopped_stand_up():
+    # On the robot: the list still showed nothing just after the stand-up policy
+    # was started, and the sequence gave up on a robot that was getting up.
+    robot = Robot(pitch=0.7)
+    robot.lag = 1.0
+    job, _ = run(robot)
+    assert job["state"] == "done", job
+    assert robot.calls[-1] == ("swap", "rl_agile_terrain_v6")
+
+
+def test_recover_does_not_take_the_stopped_controller_for_a_running_one():
+    robot = Robot(pitch=0.7)
+    robot.lag = 1.0
+    robot.active, robot.started_at = "rl_fun_fast", 0.0
+    robot.fault = {"state": "fallen", "text": "fell"}
+    robot.history = [(0.0, "rl_fun_fast", robot.fault)]
+    job, _ = run(robot, "recover")
+    assert job["state"] == "done", job
+    assert ("arm_and_start", "rl_stand_up_v4") in robot.calls

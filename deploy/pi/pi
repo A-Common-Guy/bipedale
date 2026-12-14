@@ -372,7 +372,8 @@ cmd_reset() {
 # The preview camera (the Pi camera on the CSI connector) is served from the host,
 # where rpicam-apps and the camera's tuning live; the panel in the container reads
 # it on 127.0.0.1:8554 (sandro_gui/camera.py). Runs inside a sudo-capable script.
-CAMERA_INSTALL="command -v rpicam-vid >/dev/null || sudo apt-get install -y rpicam-apps-lite
+CAMERA_INSTALL="systemctl --user stop sandro-camera-test 2>/dev/null || true  # a stand-in started by hand holds the port
+    command -v rpicam-vid >/dev/null || sudo apt-get install -y rpicam-apps-lite
     sed \"s/@USER@/\$USER/\" ~/$DIR/docker/sandro-camera.service | sudo tee /etc/systemd/system/sandro-camera.service >/dev/null
     sudo systemctl daemon-reload
     sudo systemctl enable sandro-camera.service
