@@ -64,7 +64,7 @@
               <span><i class="swatch free"></i>floor seen</span><span><i class="swatch obstacle"></i>obstacle</span><span><i class="swatch drop"></i>drop</span>
               <span><i class="swatch unseen"></i>not seen</span><span><i class="swatch corridor"></i>free straight ahead</span>
               <span><i class="swatch view"></i>camera view</span><span><i class="swatch fan"></i>free along other headings</span><span><i class="swatch stop"></i>stops here</span><span><i class="swatch avoid"></i>steers from here</span><span><i class="swatch target"></i>thing to follow</span><span><i class="swatch path"></i>path driven</span>
-              <span class="world-only" hidden><i class="swatch wall"></i>mapped wall</span><span class="world-only" hidden><i class="swatch floor"></i>mapped floor</span><span class="world-only" hidden><i class="swatch sigma"></i>position uncertainty</span>
+              <span class="world-only" hidden><i class="swatch wall"></i>mapped wall</span><span class="world-only" hidden><i class="swatch floor"></i>mapped floor</span><span class="world-only" hidden><i class="swatch sigma"></i>position uncertainty</span><span class="world-only" hidden><i class="swatch route"></i>path to drive (Drive page)</span>
             </div>
           </div>
           <div class="perception-side">
@@ -165,7 +165,17 @@
 
     <section id="page-drive" class="page" hidden>
       <div class="panel drive">
-        <div id="drive-status" class="status-line"></div>
+        <div class="drive-top"><div id="drive-status" class="status-line"></div><div id="drive-modes" class="seg drive-modes"></div></div>
+        <div id="drive-path" class="drive-path" hidden>
+          <p id="path-need" class="hint" hidden></p>
+          <div id="path-controls">
+            <canvas id="path-map" class="map path-map"></canvas>
+            <div id="path-status" class="status-line"></div>
+            <div class="path-tools"><button id="path-draw" type="button">Draw</button><button id="path-clear" type="button">Clear</button><button id="path-zoom" type="button" title="The map around the robot, to draw with a finger, or the whole of it">Whole map</button></div>
+            <button id="path-hold" type="button" class="path-hold"><span class="routine-bar"></span><span id="path-hold-label" class="routine-name">Hold to drive</span></button>
+          </div>
+        </div>
+        <div id="drive-manual">
         <div id="drive-start" hidden></div>
         <div class="drive-sticks">
           <div id="stick-left" class="stick-zone"><div class="stick-knob"></div><span class="stick-label">drive · turn</span></div>
@@ -178,9 +188,11 @@
           <div id="drive-routine-note" class="small muted drive-routine-note">The panel moves the sticks for as long as a finger stays on the button. Look at the robot, not at the phone.</div>
         </div>
         <div class="drive-filter"><button id="drive-filter" type="button" disabled>Yaw filter</button><span id="drive-filter-note" class="small muted"></span></div>
+        </div>
         <label class="drive-speed">Speed <input id="drive-speed" type="range" min="10" max="100" step="5" value="50"><span id="drive-speed-value" class="mono"></span></label>
         <div id="drive-command" class="small"></div>
         <p class="hint">The robot drives only while a finger is on a stick: touching one is the gamepad's L1. It stops when you let go, and by itself within half a second if the phone loses the robot, the screen locks or this page goes to the background. Speed scales the left stick, as a fraction of the running controller's limits. A connected gamepad has priority over this page. Start gets the robot going from wherever it is, lying or held upright, and ends in the policy chosen beside it; Recover does the same after clearing a drive fault, an E-stop or a fall. E-STOP is at the top of every page.</p>
+        <p id="drive-path-hint" class="hint" hidden>Path: switch Draw on and draw a line on the map with a finger, from where the robot stands; then keep Hold to drive pressed. The panel moves the left stick along the line for as long as the finger stays, so everything above holds: letting go stops the robot, and so does the E-STOP; the drive assist and the cliff guard still act. It needs the world map (the stack started with the depth camera) and the robot found in it. On the map: the path, dimmer where it is driven, a ring where the robot aims, a disc at its end.</p>
       </div>
     </section>
 

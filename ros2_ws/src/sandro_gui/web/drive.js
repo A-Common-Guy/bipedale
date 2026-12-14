@@ -4,9 +4,12 @@
 // A routine button is the same with the panel moving the sticks (routines.py): the page
 // only says which routine the finger holds.
 // Above the sticks, out of a driving thumb's way: Start and Recover (sequence.js).
+// The page's other mode, Path, puts the world map where the sticks are (pathdraw.js): a
+// line drawn on it is driven while its button is held, posted from here like a routine.
 
 import { $, h, replace, badge, signed } from "./util.js";
 import * as sequence from "./sequence.js";
+import * as path from "./pathdraw.js";
 
 const PERIOD_MS = 80;          // a post every 80 ms; the panel stops the robot 350 ms after the last
 const DEADZONE = 0.1;
@@ -18,6 +21,7 @@ let inFlight = false, releaseOwed = false, lastError = null, rtt = null, lastOk 
 const sticks = { left: { x: 0, y: 0, pointer: null }, right: { x: 0, y: 0, pointer: null } };
 const pressed = new Map();     // button name -> time it may be let go
 let routine = null, plays = 0; // the routine button held: { name, play }
+let mode = "sticks";           // or "path": the map and its button instead of the sticks
 
 function shaped(value) {
   const size = Math.abs(value);
@@ -26,13 +30,14 @@ function shaped(value) {
 }
 
 function holding() {
-  return routine !== null || sticks.left.pointer !== null || sticks.right.pointer !== null || pressed.size > 0;
+  return routine !== null || path.holding() || sticks.left.pointer !== null || sticks.right.pointer !== null || pressed.size > 0;
 }
 
 function payload() {
   const hold = holding();
   const speed = Number($("#drive-speed").value) / 100;
   if (routine) return { client, hold, routine: routine.name, play: routine.play, speed };
+  if (path.holding()) return { client, hold, path: true, speed };
   return { client, hold,
     lx: hold ? shaped(sticks.left.x) : 0, ly: hold ? shaped(sticks.left.y) : 0,
     rx: hold ? shaped(sticks.right.x) : 0, ry: hold ? shaped(sticks.right.y) : 0,
@@ -63,6 +68,7 @@ async function post() {
     clearTimeout(giveUp);
     inFlight = false;
     render();
+    path.render();
   }
 }
 
@@ -70,6 +76,7 @@ function release() {
   for (const stick of Object.values(sticks)) Object.assign(stick, { x: 0, y: 0, pointer: null });
   pressed.clear();
   routine = null;
+  path.release();
   releaseOwed = true;
   for (const zone of document.querySelectorAll(".stick-zone")) moveKnob(zone, 0, 0, false);
   for (const button of document.querySelectorAll(".drive-buttons button, .drive-routines button")) button.classList.remove("held");
@@ -239,9 +246,11 @@ function render() {
       : lastError && holding() ? badge(lastError, "error")
         : stale ? badge("link lost: the robot has stopped", "error")
           : mine && touch.routine ? badge(touch.routine.done ? "routine done: let go" : `playing ${touch.routine.name}`, "ok")
+          : mine && touch.path ? (fast.path?.state === "stopped" ? badge("the path is stopped", "warn")
+            : badge(fast.path?.state === "done" ? "path done: let go" : "driving the path", "ok"))
           : mine ? badge("driving", "ok")
             : touch.driving ? badge("another browser is driving", "warn")
-              : badge("touch a stick to drive", "info"),
+              : badge(mode !== "path" ? "touch a stick to drive" : path.available() ? "hold the button to drive" : "no map to draw on", "info"),
     h("span", {}, active ? `controller ${active}` : "no controller running"),
     rtt !== null && holding() ? h("span", { class: "muted mono" }, `${rtt.toFixed(0)} ms`) : null);
   replace($("#drive-command"), cmd && mine
@@ -251,15 +260,38 @@ function render() {
   renderFilter(active);
 }
 
+// Sticks or Path: one of the two is on the page, and what the other held is let go.
+function setMode(next) {
+  if (holding()) release();
+  mode = next;
+  localStorage.setItem("drive-mode", mode);
+  for (const button of document.querySelectorAll("#drive-modes button")) button.classList.toggle("on", button.dataset.mode === mode);
+  $("#drive-manual").hidden = mode !== "sticks";
+  $("#drive-path").hidden = mode !== "path";
+  $("#drive-path-hint").hidden = mode !== "path";
+  if (visible && mode === "path") path.show();
+  else path.hide();
+  render();
+}
+
 export function init(context) {
   ctx = context;
   sequence.mount($("#drive-start"), { large: true });
+  // The path's button is one more thing this page holds: posted by the loop below, with
+  // this client and this speed, and let go by everything that lets the sticks go.
+  path.init(ctx, { client, post, drop: release,
+    letGo: () => { releaseOwed = true; post(); },
+    error: () => lastError, lastOk: () => lastOk });
+  $("#drive-modes").append(...[["sticks", "Sticks", "The two sticks, the buttons and the routines"],
+    ["path", "Path", "The world map: draw a line on it and hold the button to drive it"]].map(([name, label, title]) =>
+    h("button", { type: "button", title, "data-mode": name, onclick: () => setMode(name) }, label)));
   stickZone("#stick-left", "left");
   stickZone("#stick-right", "right");
   $("#drive-buttons").append(
     holdButton("cross", "Hop", "One hop (policies with a hop input). The same as L1 + Cross."),
     holdButton("triangle", "Next policy (hold)", "Keep holding until the switch is done: letting go aborts it. The same as L1 + Triangle."),
-    holdButton("r3", "Height reset (hold)", "Back to the running policy's initial height. The same as L1 + R3."));
+    holdButton("r3", "Height reset (hold)", "Back to the running policy's initial height. The same as L1 + R3."),
+    holdButton("r1", "Follow (hold)", "The robot drives after what stands in front of it and keeps its distance; the sticks are ignored meanwhile. With Follow: only me (Overview, Camera) it stands unless the camera recognises you. The same as L1 + R1."));
   const routines = ctx.state.info?.touch?.routines || [];
   $("#drive-routines").append(...routines.map(routineButton));
   $("#drive-routines-block").hidden = routines.length === 0;
@@ -275,12 +307,14 @@ export function init(context) {
   document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") release(); });
   window.addEventListener("pagehide", release);
   window.addEventListener("blur", () => { if (holding()) release(); });
+  setMode(localStorage.getItem("drive-mode") === "path" ? "path" : "sticks");
 }
 
 export function show() {
   visible = true;
   clearInterval(timer);
   timer = setInterval(post, PERIOD_MS);
+  if (mode === "path") path.show();
   render();
 }
 
@@ -290,5 +324,6 @@ export function hide() {
   if (holding()) release();
   clearInterval(timer);
   timer = null;
+  path.hide();
   post();
 }

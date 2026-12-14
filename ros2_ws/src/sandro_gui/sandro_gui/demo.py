@@ -339,7 +339,6 @@ class DemoRos:
                                       "assist.cliff_stop_m": 0.5, "assist.follow_distance_m": 0.8,
                                       "assist.follow_speed_m_s": 0.5, "assist.follow_back_m_s": 0.35}
         self.baseline = {node: dict(values) for node, values in self.params.items()}
-        self._joy: tuple[float, dict] | None = None
         self._world_lock = threading.Lock()
         self._world_cells: list | None = None
         self._world: tuple | None = None
@@ -347,29 +346,70 @@ class DemoRos:
         # The demo starts with most of the round mapped; Clear map starts it over.
         self._world_from = -4.0
 
+    # Where the sticks have driven the robot, (x, y, yaw) in the odom frame, and how far
+    # round its circle it was when they first moved it. None until then: the robot keeps
+    # to the circle. On the class, for a DemoRos made without __init__ (the tests).
+    _driven: tuple | None = None
+    _left_round: float | None = None
+    _joy: tuple | None = None
+    _speed = (0.15, 0.05)                 # m/s and rad/s, as /odom tells them
+
     def publish_joy(self, axes, buttons) -> None:
-        """The Drive page's sticks: kept, and shown as the /joy and /cmd_vel joy_teleop would make."""
-        self._joy = (time.monotonic(), gamepad.from_joy(axes, buttons))
+        """The Drive page's sticks: kept, shown as the /joy and /cmd_vel joy_teleop would
+        make, and driven: a balancing demo robot moves as that command says, so a path
+        drawn on the map (pathdrive.py) can be followed to its end."""
+        now = time.monotonic()
+        joy = gamepad.from_joy(axes, buttons)
+        last, self._joy = self._joy, (now, joy)
+        self._move(self._command(joy), min(now - last[0], 0.1) if last else 0.05)
+
+    @staticmethod
+    def _command(joy: dict) -> dict | None:
+        """What joy_teleop would command for a pad: nothing without the deadman."""
+        if not joy["buttons"]["l1"]:
+            return None
+        return {"forward": 0.5 * joy["ly"], "yaw": -1.5 * joy["lx"],
+                "height_rate": 0.05 * joy["ry"], "roll": 0.0}
+
+    def _move(self, command: dict | None, dt: float) -> None:
+        """One step of the robot under a command. The first command that moves it takes
+        it off its circle for good: from then on it stands where the sticks left it."""
+        robot = self.robot
+        balancing = robot.running and robot.armed and not robot.down and \
+            any(not robot.fallen(name) for name in robot.owning())
+        v, w = (command["forward"], command["yaw"]) if command and balancing else (0.0, 0.0)
+        if self._driven is None:
+            if v == 0.0 and w == 0.0:
+                return
+            self._left_round = self._round()
+            self._driven = self._pose()
+        x, y, yaw = self._driven
+        yaw += w * dt
+        self._driven = (x + v * dt * math.cos(yaw), y + v * dt * math.sin(yaw), yaw)
+        self._speed = (v, w)
 
     def _teleop(self) -> tuple[dict | None, float | None, dict | None]:
         if self._joy is None or time.monotonic() - self._joy[0] > 1.0:
             return None, None, None
         stamp, joy = self._joy
-        command = None
-        if joy["buttons"]["l1"]:
-            command = {"forward": 0.5 * joy["ly"], "yaw": -1.5 * joy["lx"],
-                       "height_rate": 0.05 * joy["ry"], "roll": 0.0}
-        return joy, time.monotonic() - stamp, command
+        return joy, time.monotonic() - stamp, self._command(joy)
 
     # Read side ----------------------------------------------------------
 
     # The perception of the demo: the robot drives a 3 m circle (the heading the demo
-    # IMU turns at) past boxes, in a room.
+    # IMU turns at) past boxes, in a room, until the Drive page's sticks take it off it.
     # (x, y, half size): beside the path, the first one reaching into the corridor's margin.
     BOXES = ((3.25, 2.2, 0.15), (-2.0, 4.4, 0.25), (0.9, 5.45, 0.12), (-3.3, 1.9, 0.2), (1.6, 0.9, 0.12))
 
+    def _round(self) -> float:
+        """How far round its circle the robot has come (rad): what the world map shows of
+        the room. It stays where the sticks took the robot off the circle."""
+        return 0.05 * self.robot.t() if self._left_round is None else self._left_round
+
     def _pose(self) -> tuple[float, float, float]:
-        yaw = 0.05 * self.robot.t()
+        if self._driven is not None:
+            return self._driven
+        yaw = self._round()
         return 3.0 * math.sin(yaw), 3.0 * (1.0 - math.cos(yaw)), yaw
 
     PIT = (-1.3, -0.5, 5.4, 7.2)        # x0, x1, y0, y1: a stair down beside the path
@@ -435,6 +475,14 @@ class DemoRos:
                  "sigma_m": 0.08 + 0.04 * math.sin(0.2 * t) if found else 0.35,
                  "sigma_deg": 1.5 if found else 17.0, "localized": found}, dict(self.CORRECTION))
 
+    def map_pose(self) -> dict | None:
+        """As RosBridge.map_pose: the robot in the map frame, for the path follower."""
+        pose, _ = self._world_pose()
+        if pose is None:
+            return None
+        return {"x": pose["x"], "y": pose["y"], "yaw": math.radians(pose["yaw_deg"]), "age_s": 0.02,
+                "localized": pose["localized"]}
+
     def _world_room(self) -> list:
         """Every cell of the room the round can show, once: (column, row, character, where
         on the round the robot passes it, how far from the round it is, x, y in odom)."""
@@ -466,7 +514,7 @@ class DemoRos:
             if self._world_cells is None:
                 self._world_cells = self._world_room()
             # A new map every 2 s of driving, as the perception node publishes it.
-            end = 0.1 * math.floor(self._pose()[2] / 0.1)
+            end = 0.1 * math.floor(self._round() / 0.1)
             start = max(self._world_from, end - 2 * math.pi)
             if self._world is None or self._world[0] != (start, end):
                 ends = [(3.0 * math.sin(a), 3.0 * (1.0 - math.cos(a))) for a in (start, end)]
@@ -558,8 +606,8 @@ class DemoRos:
         return {"joints": joints, "joints_age_s": 0.003, "imu": self.robot.imu(),
                 "imu_age_s": 0.003, "imu_sensor_age_s": 0.002 + 0.004 * random.random(),
                 "joy": joy, "joy_age_s": joy_age, "rates": rates, "cmd_vel": command,
-                "odom": dict(zip(("x", "y", "yaw"), self._pose()), z=0.25, age_s=0.02, speed=0.15,
-                             yaw_rate=0.05),
+                "odom": dict(zip(("x", "y", "yaw"), self._pose()), z=0.25, age_s=0.02,
+                             speed=self._speed[0], yaw_rate=self._speed[1]),
                 "clear_ahead": self._clear_ahead(), **self._fan_and_assist()}
 
     def _fan_and_assist(self) -> dict:
@@ -741,7 +789,7 @@ class DemoRos:
             return True, "/home/sandro/maps/home.map"
         if service == "/height_profile/clear_map" and self.robot.running:
             with self._world_lock:
-                self._world_from = self._pose()[2]
+                self._world_from = self._round()
             return True, "the map starts again from here"
         controller = service.strip("/").split("/")[0]
         if service.endswith("/arm_handover") and "RlPolicy" in self.types.get(controller, "") \

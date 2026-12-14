@@ -202,6 +202,58 @@ the filter (`rl_agile_terrain`, `rl_agile_terrain_v8`) have it in
 until the stack is restarted. It needs the controller built from 2026-11-24 or
 later; an older build refuses the change and the page says so.
 
+### Drawing a path and driving it
+
+**Sticks | Path** at the top of the Drive page swaps the sticks for the world
+map (Perception, below). Draw a line on it and the robot drives it while you
+hold a button:
+
+1. Start the robot in *Sticks* (Start is there), then switch to **Path**. The
+   map shows 5 m around the robot; *Whole map* shows all of it.
+2. **Draw**, then drag a finger over the map, starting at the robot. Lift it
+   at the end: the line is the path (0.2 m to 80 m), and Draw switches itself
+   off, so the map scrolls with the page again. A new line replaces the path;
+   **Clear** removes it.
+3. Keep **Hold to drive** pressed. The robot turns towards the line, follows
+   it and stops at its end; the button fills as it goes and the line turns
+   dim behind the robot. A ring marks the point it aims at, a disc the end.
+
+The panel only moves the left stick, as it does for a routine
+(`sandro_gui/pathdrive.py`, the `path:` block of `gui.yaml`), so everything
+that holds for the sticks holds here:
+
+- Lifting the finger stops the robot; holding again goes on from where it
+  stands. A lost link, a locked screen or a page in the background stop it
+  within half a second.
+- E-STOP stops it as always; it stays at the top of the screen.
+- The drive assist and the cliff guard still act on the command: the robot
+  slows, stops or steers for what the camera sees, also on a path drawn
+  through a wall. Nothing in the follower knows where the walls are.
+- *Speed* scales it like the left stick. At full speed it drives at half the
+  running policy's limit on a straight.
+- A connected gamepad has priority and one browser drives at a time: the
+  status line under the map says so when the button is refused.
+
+The follower steers by where the perception node finds the robot in the map,
+and stops, saying why under the map, when it does not know:
+
+| It says | What to do |
+|---|---|
+| no fresh pose in the map | The odometry is not running: the stack needs the depth camera (`odom:=true` at least). |
+| the map has not found the robot yet | After a start with a map loaded from file the robot is first looked for: drive it around by hand with the sticks until *finding the robot in the map…* goes away. |
+| the robot is … m from the path | It was carried, or the map's correction jumped: draw a new path from where it is. |
+
+Without a world map, or before the robot has a place in it, the page says so
+instead of the map: start the stack with *Depth camera* ticked on the Run
+page. The path is kept by the panel, not by the robot: it is gone when the
+panel restarts, and it shows in the Overview's World view as well.
+
+In `--demo` the robot drives its circle until the Drive page first moves it;
+from then on it goes where the sticks, a routine or a path take it (once a
+controller is balancing it), so the whole of this can be tried without a
+robot. The demo loses the robot in the map for six seconds of every minute,
+which shows the stop above.
+
 ## E-stop and re-arm
 
 The header E-STOP sends the CAN E-stop from the panel's own CAN socket first,
@@ -252,6 +304,30 @@ sensor runs only while the preview is on screen (the Overview shown, the tab
 visible) and stops a few seconds after. It needs no stack. "No picture" names
 the reason; usually `sandro-camera.service` is not installed on the Pi
 (`deploy/pi/pi camera install`, see `deploy/pi/README.md`).
+
+### Recognising you, and following only you
+
+The Camera panel's second row is the robot's recognition service
+(`deploy/pi/who`; `deploy/pi/pi who` shows whether it runs). It also serves the
+preview, and draws into it what it sees.
+
+1. Aim the camera so that a person standing 1 to 3 m away is in the picture.
+2. Stand in view, alone, press **Enrol me** and turn around once: the next
+   four seconds of the largest person in the picture are "me". It is kept
+   until **Forget**.
+3. **Recognise me** switches the search on: every person gets a box and a
+   score, and the one that is clearly you a green box. It costs about one
+   processor core on the robot while it is on; a panel that goes away lets it
+   run out by itself.
+4. **Follow: only me** (the stack running): follow (L1 + R1, or **Follow** held
+   on the Drive page) still drives after what the depth camera tracks, but
+   stands unless the recognition has seen you within the last two seconds.
+   It does not steer towards you: it only keeps the robot from following
+   somebody else once you are out of the picture.
+
+The scores tell whether it can tell you apart: yours should stay well above
+the line the status names, a stranger's below. Different clothes are a
+different person; enrol again.
 
 ## Perception
 

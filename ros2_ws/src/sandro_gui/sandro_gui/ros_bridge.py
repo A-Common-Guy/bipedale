@@ -430,6 +430,17 @@ class RosBridge:
         pose, correction = worldmap.pose(self._diagnostic_values("height_profile"))
         return {"map": self.world.answer(since), "pose": pose, "correction": correction}
 
+    def map_pose(self) -> dict | None:
+        """The robot in the map frame, as fresh as /odom: the odometry moved by the
+        perception node's map -> odom correction (a slow thing, from its diagnostics).
+        None without one of the two. For the path follower (pathdrive.py)."""
+        odom = self.odometry()
+        pose, correction = worldmap.pose(self._diagnostic_values("height_profile"))
+        if odom is None or correction is None:
+            return None
+        x, y, yaw = worldmap.to_map(correction, odom["x"], odom["y"], odom["yaw"])
+        return {"x": x, "y": y, "yaw": yaw, "age_s": odom["age_s"], "localized": pose["localized"]}
+
     def _diagnostic_values(self, name: str, max_age: float = 2.0) -> dict | None:
         """The numbers of a node's newest diagnostics message, or None when absent or old."""
         raw, stamp = self._diag_raw.get(name, (None, 0.0))

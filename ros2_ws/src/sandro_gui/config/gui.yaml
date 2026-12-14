@@ -44,6 +44,13 @@ camera:
   host: 127.0.0.1
   port: 8554
 
+# Who in the camera's view is "me" (sandro_gui/who.py): the recognition service
+# on the Pi's host (deploy/pi/who, deploy/pi/pi who), which also serves the
+# preview above. The panel only switches it and reads what it sees.
+who:
+  enabled: true
+  port: 8555
+
 robot:
   hardware_component: SandroSystem
   imu_component: SandroImu
@@ -124,6 +131,20 @@ world_map:
   topic: /map
   save_service: /height_profile/save_map
   clear_service: /height_profile/clear_map
+# A path drawn on the World view, driven while the page holds its button
+# (sandro_gui/pathdrive.py): the panel moves the left stick, so the deadman,
+# the stick limits, the drive assist and the cliff guard of joy_teleop apply.
+# `forward` and the turn_* are stick positions of 1, scaled like the Drive
+# page's sticks by its speed slider; the distances are metres in the map.
+path:
+  lookahead_m: 0.35
+  goal_m: 0.12
+  forward: 0.5
+  slow_end_m: 0.6
+  turn_per_rad: 1.1
+  turn_max: 0.7
+  spot_rad: 0.9
+  off_path_m: 0.8
 # What the Overview's map view draws beside the topics above: the robot's
 # track, the corridor /clear_ahead looks along (sandro_perception's
 # local_map.corridor_margin_m and clear_max_m) and the camera's view.

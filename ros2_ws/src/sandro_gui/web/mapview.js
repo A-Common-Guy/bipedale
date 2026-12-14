@@ -9,6 +9,9 @@
 // frame, its x up and y left), fitted to the panel, with the robot where the
 // perception node finds it among the walls; the path and the local map are laid
 // over it through the node's correction, p_map = R(yaw) * p_odom + (x, y).
+// The world view also shows the path to drive (sandro_gui/pathdrive.py) and the line
+// a finger is drawing for the next one; toMap() turns a point of the screen into the
+// map's metres for whoever draws (pathdraw.js).
 
 const COLOURS = {
   well: "#0f1113", grid: "#1c2025", gridStrong: "#272c33", text: "#8b939c", dim: "#5d656e",
@@ -16,9 +19,20 @@ const COLOURS = {
   // The world map, quieter: what the camera sees now is laid over it in the colours above.
   floor: [111, 163, 209, 34], wall: [205, 211, 217, 255],
   ok: "#46b17b", warn: "#d9a23a", error: "#e0574f", info: "#6fa3d1", bright: "#eef1f3",
+  route: "#ff6fb5", routeDone: "rgba(255, 111, 181, 0.3)",
 };
 const BODY = { ahead: 0.09, behind: -0.09, half: 0.11 };      // the torso box, about base_link
 const WHEEL = { radius: 0.067, width: 0.034 };
+
+// The world map's pose and correction as the perception node's diagnostics tell them
+// twice a second (sandro_gui/worldmap.py's pose()); null from a node that keeps no map.
+export function worldPose(values) {
+  if (!values || values.map_odom_x_m === undefined || values.map_x_m === undefined) return null;
+  return {
+    pose: { x: values.map_x_m, y: values.map_y_m, yaw_deg: values.map_yaw_deg, sigma_m: values.map_sigma_m ?? null,
+      sigma_deg: values.map_sigma_deg ?? null, localized: values.map_localized !== 0 },
+    correction: { x: values.map_odom_x_m, y: values.map_odom_y_m, yaw_deg: values.map_odom_yaw_deg } };
+}
 
 export class MapView {
   // geometry: info.perception of the panel (half_track_m, corridor_margin_m, clear_max_m,
@@ -42,6 +56,10 @@ export class MapView {
     this.following = false;   // the follow buttons are held
     this.followDistance = null;
     this.world = null;        // /api/worldmap's answer: {map, pose, correction}
+    this.route = null;        // the path to drive: {points, done_m, target} in the map frame
+    this.stroke = null;       // the line being drawn, [[x, y], ...] in the map frame
+    this.frozen = null;       // the world view kept as it is while a finger draws on it
+    this.near = null;         // m: the world view shows this much around the robot, not the whole map
     this.cells = { canvas: document.createElement("canvas"), of: null };
     this.worldCells = { canvas: document.createElement("canvas"), of: null };
     new ResizeObserver(() => this.draw()).observe(canvas);
@@ -90,6 +108,14 @@ export class MapView {
   // at the centre, which way is up, and how many pixels a metre is.
   view(w, h) {
     if (this.mode === "world") {
+      if (this.frozen) return this.frozen;
+      if (this.near && this.world?.pose) {
+        // Around the robot, for a finger on a phone: a whole home is a few pixels a metre.
+        const c = this.world.correction, turn = c ? (c.yaw_deg * Math.PI) / 180 : 0;
+        const at = this.odom && c ? { x: c.x + Math.cos(turn) * this.odom.x - Math.sin(turn) * this.odom.y,
+          y: c.y + Math.sin(turn) * this.odom.x + Math.cos(turn) * this.odom.y } : this.world.pose;
+        return { x: at.x, y: at.y, yaw: 0, scale: Math.min(w, h) / this.near };
+      }
       // The whole map, and the robot when it stands outside what is mapped.
       const { map, pose } = this.world || {};
       const p = pose || { x: 0, y: 0 };
@@ -120,6 +146,21 @@ export class MapView {
     }
     // x is up the screen and y to the left: x spans the height, y the width.
     return { x: 0.5 * (x0 + x1), y: 0.5 * (y0 + y1), yaw: 0, scale: Math.min(h / (x1 - x0), w / (y1 - y0)) };
+  }
+
+  // While a line is drawn the world view stays as it is: a map that grows under the
+  // finger must not move what is already drawn.
+  freeze(on) {
+    this.frozen = null;
+    if (on) this.frozen = this.view(this.canvas.clientWidth, this.canvas.clientHeight);
+  }
+
+  // A point of the canvas (CSS pixels from its corner) in the map frame's metres: the
+  // inverse of draw()'s `at` for the world view, which is never turned.
+  toMap(px, py) {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    const v = this.view(w, h);
+    return [v.x + (h / 2 - py) / v.scale, v.y + (w / 2 - px) / v.scale];
   }
 
   draw() {
@@ -153,12 +194,14 @@ export class MapView {
     let { at, line } = pens(v);
 
     this.grid(ctx, v, w, h, line);
+    const world = { at, line };       // the map frame's pens, for the path to drive
     if (this.mode === "world") {
       const { map, pose, correction } = this.world || {};
       const walls = this.image(map, this.worldCells, COLOURS.floor, COLOURS.wall);
       if (walls) this.paint(ctx, v, at, map, walls);
       if (!correction) {
         // Nothing says how the odometry's frame lies in the map: only the robot, if the node places it.
+        this.routes(ctx, world);
         if (pose) this.marker(ctx, v, at, pose.x, pose.y, (pose.yaw_deg * Math.PI) / 180);
         this.furniture(ctx, v, w, h);
         return;
@@ -190,12 +233,65 @@ export class MapView {
       ctx.lineWidth = 1;
     }
     if (this.mode === "world") {
+      this.routes(ctx, world);
       // Between two reports of the node the odometry carries the robot on.
       const pose = this.world.pose, turn = (this.world.correction.yaw_deg * Math.PI) / 180;
       if (this.odom) this.marker(ctx, v, at, this.odom.x, this.odom.y, this.odom.yaw);
       else if (pose) this.marker(ctx, v, at, ...this.inOdom(pose), (pose.yaw_deg * Math.PI) / 180 - turn);
     } else if (this.odom) this.robot(ctx, v, line, at);
     this.furniture(ctx, v, w, h);
+  }
+
+  // The path to drive, in the map frame: what is behind the robot dimmer, a ring where
+  // the follower aims, a disc at the end. Over it the line a finger is drawing.
+  routes(ctx, { at, line }) {
+    const points = this.route?.points;
+    ctx.lineJoin = ctx.lineCap = "round";
+    if (points && points.length > 1) {
+      // done_m is a length along the path: the first point past it starts what is left.
+      let split = 0, along = 0;
+      while (split < points.length - 1 && along < (this.route.done_m || 0) - 1e-6) {
+        along += Math.hypot(points[split + 1][0] - points[split][0], points[split + 1][1] - points[split][1]);
+        split++;
+      }
+      ctx.lineWidth = 3;
+      for (const [part, colour] of [[points.slice(0, split + 1), COLOURS.routeDone], [points.slice(split), COLOURS.route]]) {
+        if (part.length < 2) continue;
+        line(part);
+        ctx.strokeStyle = colour;
+        ctx.stroke();
+      }
+      const [sx, sy] = at(...points[0]), [ex, ey] = at(...points[points.length - 1]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3, 0, 2 * Math.PI);
+      ctx.fillStyle = split ? COLOURS.routeDone : COLOURS.route;
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(ex, ey, 7, 0, 2 * Math.PI);
+      ctx.fillStyle = COLOURS.route;
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = COLOURS.bright;
+      ctx.stroke();
+      if (this.route.target) {
+        const [tx, ty] = at(...this.route.target);
+        ctx.beginPath();
+        ctx.arc(tx, ty, 6, 0, 2 * Math.PI);
+        ctx.strokeStyle = COLOURS.bright;
+        ctx.stroke();
+      }
+    }
+    if (this.stroke && this.stroke.length) {
+      line(this.stroke.length > 1 ? this.stroke : [this.stroke[0], this.stroke[0]]);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = COLOURS.bright;
+      ctx.setLineDash([2, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.lineWidth = 1;
+    ctx.lineJoin = "miter";
+    ctx.lineCap = "butt";
   }
 
   // A point of the map frame in the odometry's frame.

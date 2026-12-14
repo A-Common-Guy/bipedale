@@ -19,6 +19,8 @@ from .errors import Busy
 from .launcher import build_command
 from .logbook import ERROR, Logbook
 from .logbook import WARN as LOG_WARN
+from .pathdrive import Follower
+from .pathdrive import Settings as PathSettings
 from .sequence import Hooks, Settings, Supervisor
 from .software import check as software_check
 from . import routines
@@ -363,6 +365,8 @@ class Panel:
         self.software = sources.get("software")
         self.sysid = sources.get("sysid")
         self.camera = sources.get("camera")
+        # Who in the camera's view is "me" (who.py): the host's recognition service.
+        self.who = sources.get("who")
         self.expect = cfg.get("expect", {})
         robot = cfg.get("robot", {})
         self.component = robot.get("hardware_component", "SandroSystem")
@@ -377,9 +381,13 @@ class Panel:
                                self.teleop.get("policies", [])) if self.ros is not None else None
         # The Drive page's sticks (a phone) as a gamepad on /joy, for joy_teleop.
         self.touch = None
+        self.path = None
         if self.ros is not None and hasattr(self.ros, "publish_joy"):
+            # A path drawn on the world map, driven while the page holds its button.
+            if hasattr(self.ros, "map_pose"):
+                self.path = Follower(self.ros.map_pose, PathSettings.from_config(cfg.get("path")))
             self.touch = TouchPad(cfg.get("touch", {}), self.ros.publish_joy, self._gamepad_live,
-                                  routines=self._routines())
+                                  routines=self._routines(), path=self.path)
         self.session = _new_session(None)
         self._waiting: list[str] = []
         self._action_lock = threading.Lock()
@@ -528,7 +536,8 @@ class Panel:
                     can_joints[node["joint"]] = {"position": node["position"],
                                                  "velocity": node["velocity"]}
         return {"t": time.time(), "ros": ros, "pad": pad_state, "can_joints": can_joints,
-                "touch": self.touch.status() if self.touch else None}
+                "touch": self.touch.status() if self.touch else None,
+                "path": self.path.status() if self.path else None}
 
     def local_map(self) -> dict | None:
         """The perception node's local map for the Overview's map view, or None."""
@@ -539,7 +548,9 @@ class Panel:
         """The perception node's world map for the Overview's World view, with the robot's
         pose in it; without the cells when the browser has revision `since`."""
         reader = getattr(self.ros, "world_map", None)
-        return reader(since) if reader else {"map": None, "pose": None, "correction": None}
+        answer = reader(since) if reader else {"map": None, "pose": None, "correction": None}
+        # The path drawn on it, so a page opened later shows it too.
+        return dict(answer, path=self.path.status(points=True) if getattr(self, "path", None) else None)
 
     def map_service(self, verb: str) -> dict:
         """Save or clear the world map: the perception node's Trigger services."""
@@ -638,6 +649,7 @@ class Panel:
             "software": self.software.summary() if self.software else None,
             "sysid": self.sysid.summary() if self.sysid else None,
             "sequence": self.supervisor.status() if self.supervisor else None,
+            "who": self.who.status() if self.who is not None else None,
         }
 
     def sysid_status(self) -> dict:
@@ -675,6 +687,11 @@ class Panel:
             if not isinstance(body["cliff"], bool):
                 raise ValueError("cliff is true or false")
             changes["cliff"] = body["cliff"]
+        if "follow_me_only" in body:
+            # Follow only while the camera's recognition sees the person enrolled (who.py).
+            if not isinstance(body["follow_me_only"], bool):
+                raise ValueError("follow_me_only is true or false")
+            changes["follow_me_only"] = 1.0 if body["follow_me_only"] else 0.0
         for name, (low, high) in self.ASSIST_TUNING.items():
             if name in body:
                 try:
@@ -691,6 +708,7 @@ class Panel:
             if not ok:
                 raise ValueError(reason or "joy_teleop refused: is the stack running with gamepad teleop?")
         told = [self.ASSIST_MODES[v] if k == "mode" else f"cliff guard {'on' if v else 'off'}" if k == "cliff"
+                else f"follow {'only me' if v else 'whoever stands there'}" if k == "follow_me_only"
                 else f"{k} {v:g}" for k, v in changes.items()]
         return dict(changes, message="drive assist: " + ", ".join(told))
 
@@ -875,6 +893,18 @@ class Panel:
         name = body.get("name", "")
         if action == "estop":
             return {"message": self.emergency_stop()}
+        if action.startswith("who/"):
+            if self.who is None:
+                raise RuntimeError("this panel has no recognition service")
+            return {"who": self.who.act(action.split("/", 1)[1])}
+        if action in ("path/set", "path/clear"):
+            if self.path is None:
+                raise RuntimeError("driving a path needs ROS in this process")
+            if action == "path/clear":
+                return {"path": self.path.clear()}
+            status = self.path.set(body.get("points"))
+            self.log.note(f"path: {status['length_m']:.1f} m drawn on the map")
+            return {"path": self.path.status(points=True)}
         if action == "touch":
             if self.touch is None:
                 raise RuntimeError("driving from the panel needs ROS in this process")

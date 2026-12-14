@@ -19,7 +19,9 @@ What keeps it safe when the phone is not there any more:
 
 A routine (routines.py, config/routines.yaml) is the same thing with the
 sticks moved by the panel: the page posts which routine its finger holds, and
-the same rules stop it. It starts from zero on every new press.
+the same rules stop it. It starts from zero on every new press. So is a path
+drawn on the map (pathdrive.py): the page posts `path` while its button is
+held, and the follower moves the left stick.
 
 The E-stop is not here: the panel's own button (CAN frame and service) is on
 every page.
@@ -32,8 +34,8 @@ import time
 
 from .gamepad import SDL_AXES, SDL_BUTTONS
 
-# What a phone may press: the hop, the policy switch, the height reset, the announce.
-BUTTONS = ("cross", "triangle", "r3", "circle")
+# What a phone may press: the hop, the policy switch, the height reset, the announce, follow.
+BUTTONS = ("cross", "triangle", "r3", "circle", "r1")
 DEADMAN = "l1"
 
 
@@ -71,11 +73,12 @@ def to_joy(state: dict | None, speed: float = 1.0) -> tuple[list[float], list[in
 
 class TouchPad:
     def __init__(self, cfg: dict, publish, gamepad_live=lambda: False, clock=time.monotonic,
-                 thread: bool = True, routines: dict | None = None) -> None:
+                 thread: bool = True, routines: dict | None = None, path=None) -> None:
         """publish(axes, buttons) sends one Joy; gamepad_live() is true while a real pad
         delivers input. `thread` False leaves the 20 Hz loop to the caller (tick()).
         `routines` is routines.load()'s result: what the page may ask to be played."""
         self.routines = routines or {}
+        self.path = path                          # pathdrive.Follower, or None
         self.started = 0.0                        # when the routine being played began
         self.timeout_s = float(cfg.get("timeout_s", 0.35))
         self.release_s = float(cfg.get("release_s", 1.0))
@@ -102,7 +105,11 @@ class TouchPad:
                  "hold": bool(body.get("hold")),
                  "buttons": [b for b in body.get("buttons") or [] if b in BUTTONS],
                  "speed": max(0.0, min(self.max_speed, float(body.get("speed", self.max_speed)))),
-                 "routine": None, "play": None}
+                 "routine": None, "play": None, "path": False}
+        if state["hold"] and body.get("path"):
+            if self.path is None or not self.path.held:
+                raise ValueError("no path to drive: draw one on the map")
+            state["path"] = True
         if state["hold"] and body.get("routine"):
             if body["routine"] not in self.routines:
                 raise ValueError(f"no routine {body['routine']!r}")
@@ -117,6 +124,8 @@ class TouchPad:
             if state["routine"] and (before is None or (before["routine"], before["play"])
                                      != (state["routine"], state["play"])):
                 self.started = now                # a new press: from the beginning
+            if self.path is not None and before is not None and before["path"] and not state["path"]:
+                self.path.release()
             self.client, self.state, self.stamp = client, state, now
             if state["hold"]:
                 self.released_at = None
@@ -138,6 +147,7 @@ class TouchPad:
             fresh = now - self.stamp < self.timeout_s
             return {"driving": bool(fresh and self.state and self.state["hold"]),
                     "routine": self._playing(now),
+                    "path": bool(fresh and self.state and self.state["hold"] and self.state["path"]),
                     "client": self.client if fresh else None,
                     "age_s": now - self.stamp if self.state else None,
                     "max_speed": self.max_speed, "error": self.error}
@@ -152,11 +162,16 @@ class TouchPad:
                 # for as long as the finger stays.
                 sticks = self.routines[self.state["routine"]].sample(now - self.started)
                 message = to_joy(sticks, self.state["speed"])
+            elif holding and self.state["path"]:
+                # The follower takes the speed itself: its least stick is not scaled away.
+                message = to_joy(self.path.sticks(self.state["speed"]))
             elif holding:
                 message = to_joy(self.state, self.state["speed"])
             elif self.state is not None:
                 if self.released_at is None:
                     self.released_at = now
+                    if self.path is not None and self.state.get("path"):
+                        self.path.release()       # the posts stopped while it drove the path
                 if now - self.released_at > self.release_s:
                     self.state = None             # silent again: /joy is the gamepad's
                     return

@@ -501,6 +501,38 @@ dialog label.check { margin-top: 10px; color: var(--muted); }
 @media (orientation: landscape) and (max-height: 520px) {
   .stick-zone { max-height: 58vh; max-width: 58vh; }
 }
+/* Drive, Path mode (pathdraw.js): the world map, and under it, in a thumb's reach, the button that drives */
+.drive-top { display: flex; align-items: center; gap: 10px; }
+.drive-top .status-line { flex: 1; min-width: 0; }
+.drive-modes { flex: none; }
+.drive-modes button { padding: 8px 14px; font-size: 13px; }
+.drive-path { margin-bottom: 12px; }
+.path-map { height: min(46vh, 460px); }
+/* With Draw on the finger draws: the browser neither scrolls nor zooms the page from the map. */
+.path-map.drawing { touch-action: none; border-color: var(--info); cursor: crosshair; }
+.path-reason { color: var(--warn); font-size: 12.5px; line-height: 1.4; white-space: normal; overflow-wrap: anywhere; }
+/* Room for a reason of two lines: the button below must not move under the thumb that holds it. */
+.drive-path .status-line { min-height: 62px; align-content: flex-start; margin: 8px 0 4px; }
+.drive-path .status-line .badge { white-space: normal; }
+.path-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 10px; }
+.path-tools button { padding: 12px 4px; font-size: 14px; justify-content: center; min-width: 0; }
+.path-tools button.on { border-color: var(--info); background: var(--raised); color: var(--bright); }
+.path-hold {
+  position: relative; overflow: hidden; width: 100%; padding: 24px 8px; font-size: 18px; font-weight: 600;
+  justify-content: center; touch-action: none;
+}
+.path-hold.held { border-color: var(--ok); }
+.path-hold.off { opacity: 0.45; font-weight: 400; font-size: 15px; }
+.swatch.route { height: 3px; border: none; background: #ff6fb5; border-radius: 0; }
+/* A phone on its side: the map beside its buttons, so the one that drives stays on the screen. */
+@media (orientation: landscape) and (max-height: 520px) {
+  #path-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(210px, 32%); grid-template-rows: auto auto 1fr; gap: 0 12px; }
+  .path-map { grid-row: 1 / 4; height: calc(100vh - 150px); min-height: 180px; }
+  .drive-path .status-line { margin-top: 0; }
+  .path-tools { grid-template-columns: 1fr 1fr; }
+  .path-tools button:last-child { grid-column: 1 / 3; }
+  .path-hold { align-self: stretch; }
+}
 
 /* Start and Recover (sequence.js): large on the Drive page, compact in the Run page's flow */
 .seq { display: grid; gap: 8px; margin: 10px 0 4px; min-width: 0; }
@@ -543,3 +575,7 @@ dialog label.check { margin-top: 10px; color: var(--muted); }
   .seq.large > .seq-default { grid-column: 2; }
   .seq.large .seq-row button { padding: 10px 14px; }
 }
+
+/* The camera panel's recognition row: who in the picture is "me". */
+.who-row { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.who-row .tools { justify-content: flex-start; }

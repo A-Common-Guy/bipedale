@@ -133,6 +133,9 @@ def main(argv: list[str] | None = None) -> None:
     if cfg.get("camera", {}).get("enabled", True):
         from .camera import Camera
         sources["camera"] = Camera(cfg.get("camera"))
+        if not args.demo and cfg.get("who", {}).get("enabled", True):
+            from .who import Who
+            sources["who"] = Who(cfg.get("who"))
 
     from .panel import Panel
     from .server import serve

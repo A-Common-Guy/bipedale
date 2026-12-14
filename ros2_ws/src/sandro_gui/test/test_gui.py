@@ -981,7 +981,9 @@ def test_the_demo_serves_a_world_map_the_robot_moves_in(tmp_path):
                         "mjcf": str(tmp_path / "none.xml"), "cache": str(tmp_path)}, sources, simulation=False)
     ros = sources["ros"]
     # No stack: no map, and nothing fails.
-    assert panel.world_map() == {"map": None, "pose": None, "correction": None}
+    answer = panel.world_map()
+    assert answer.pop("path")["state"] == "idle"          # the demo has a path follower, with no path
+    assert answer == {"map": None, "pose": None, "correction": None}
     with pytest.raises(RuntimeError):
         panel.act("map/save", {})
     ros.robot.running = True
@@ -1017,14 +1019,85 @@ def test_the_demo_serves_a_world_map_the_robot_moves_in(tmp_path):
         panel.act("map/burn", {})
 
 
+def test_the_demo_robot_moves_as_the_sticks_say_and_drives_a_drawn_path_to_its_end(monkeypatch):
+    """Demo mode is where the Drive page's Path mode is tried by hand: the follower's sticks
+    must move the demo robot, or its status never leaves `driving`."""
+    import time as wall
+    import types
+    from sandro_gui import demo, worldmap
+    from sandro_gui.pathdrive import Follower, Settings
+    from sandro_gui.touch import to_joy
+
+    # The demo's clock alone: its circle, and the time between two /joy messages.
+    now = [1000.0]
+    monkeypatch.setattr(demo, "time", types.SimpleNamespace(monotonic=lambda: now[0], time=wall.time))
+    ros = demo.sources(logbook.Logbook(), settings(), BRINGUP / "config" / "controllers.yaml")["ros"]
+    robot = ros.robot
+    now[0] += 10.0                                       # found in the map (lost for 6 s of every minute)
+    forward = to_joy({"hold": True, "ly": 1.0, "lx": 0.0})
+
+    def step(message, seconds=0.05):
+        ros.publish_joy(*message)
+        now[0] += seconds
+
+    # No stack, then a stack with nothing balancing: the sticks move nothing, and the
+    # robot keeps to its circle.
+    step(forward)
+    assert ros.map_pose() is None
+    robot.running, robot.hardware = True, {demo.SYSTEM: "inactive", demo.IMU: "active"}
+    robot.controllers = {"rl_balance": "active"}
+    before = ros._pose()
+    step(forward)
+    step(forward)
+    assert ros._driven is None and ros._pose() != before and ros._pose()[2] == pytest.approx(0.05 * robot.t())
+
+    # Balancing: a metre of path straight ahead of where it stands in the map, then a bend.
+    robot.hardware[demo.SYSTEM] = "active"
+    pose = ros.map_pose()
+    ahead = (math.cos(pose["yaw"]), math.sin(pose["yaw"]))
+    left = (-ahead[1], ahead[0])
+    points = [[pose["x"] + a * ahead[0] + b * left[0], pose["y"] + a * ahead[1] + b * left[1]]
+              for a, b in ((0.0, 0.0), (1.0, 0.0), (1.6, 0.6))]
+    follower = Follower(ros.map_pose, Settings(), clock=lambda: now[0])
+    assert follower.set(points)["state"] == "ready"
+    states = []
+    for _ in range(int(45 / 0.05)):
+        step(to_joy(follower.sticks(), 1.0))
+        state = follower.status()["state"]
+        if not states or states[-1] != state:
+            states.append(state)
+        if state == "done":
+            break
+    assert states == ["driving", "done"]
+    arrived = ros.map_pose()
+    assert math.hypot(arrived["x"] - points[-1][0], arrived["y"] - points[-1][1]) < 0.2
+    assert follower.status()["done_m"] == follower.status()["length_m"]
+    # /odom and the world pose tell the same robot; the map shows the room as far as the
+    # circle had come, and the robot stays where the sticks left it.
+    assert worldmap.to_map(ros.CORRECTION, *ros._pose())[:2] == pytest.approx((arrived["x"], arrived["y"]))
+    assert ros.fast()["odom"]["x"] == ros._pose()[0]
+    world = ros.world_map()
+    assert (world["pose"]["x"], world["pose"]["y"]) == pytest.approx((arrived["x"], arrived["y"]))
+    rest = ros._pose()
+    now[0] += 5.0
+    step(to_joy(None))                                   # the released pads after the finger left
+    assert ros._pose() == rest and ros.fast()["odom"]["speed"] == 0.0
+    assert ros.world_map(world["map"]["revision"])["map"]["revision"] == world["map"]["revision"]
+    # The E-stop takes the drives away: the sticks move nothing any more.
+    robot.latch()
+    step(forward)
+    step(forward)
+    assert ros._pose() == rest
+
+
 def test_a_panel_whose_ros_side_has_no_world_map_says_so():
     from sandro_gui.panel import Panel
 
     panel = Panel.__new__(Panel)
     panel.ros = object()
-    assert panel.world_map(3) == {"map": None, "pose": None, "correction": None}
+    assert panel.world_map(3) == {"map": None, "pose": None, "correction": None, "path": None}
     panel.ros = None
-    assert panel.world_map() == {"map": None, "pose": None, "correction": None}
+    assert panel.world_map() == {"map": None, "pose": None, "correction": None, "path": None}
 
 
 def test_the_assist_action_sets_the_mode_and_the_distances_within_their_range():

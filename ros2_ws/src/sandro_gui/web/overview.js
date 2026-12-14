@@ -1,7 +1,7 @@
 // Overview: the robot in 3D, the pre-flight checks, every drive, and what went wrong.
 
 import { $, h, replace, dot, badge, num, signed, deg, hz, age, clock, euler, JOINTS, SHORT } from "./util.js";
-import { MapView } from "./mapview.js";
+import { MapView, worldPose } from "./mapview.js";
 import * as camera from "./camera.js";
 import { RobotView } from "./robot3d.js";
 
@@ -52,6 +52,7 @@ function onFast(fast) {
 }
 
 function onSlow(slow) {
+  camera.tick(slow);
   replace($("#checks"), (slow.checks || []).map((check) =>
     h("li", { class: `check ${check.level}` },
       dot(check.level),
@@ -87,6 +88,13 @@ function perceptionFast(fast) {
     }
   }
   const assist = fast.ros?.assist || null;
+  // The path to drive: how far it is driven comes with every state, its points with the
+  // world map, which is asked for again when another path is held than the one drawn.
+  if (mapView?.mode === "world") {
+    const held = mapView.route, path = fast.path;
+    if (held && path && path.revision === held.revision) mapView.route = { ...held, done_m: path.done_m, target: path.target };
+    else if (held || path?.length_m > 0) pollWorld();
+  }
   if (odom !== null || mapView?.odom) {
     mapView?.set({ odom, clear, trail: trail.points, fan: fast.ros?.clear_fan || null,
       steer: assist && assist.mode === "avoid" && assist.steer_rad ? assist.steer_rad : null,
@@ -218,14 +226,9 @@ function perception(slow) {
   }
   // A perception node that keeps a world map says where the robot is in it, twice a
   // second: the World view follows that between its own requests for the map.
-  const mapped = values.map_odom_x_m !== undefined && values.map_x_m !== undefined;
+  const mapped = worldPose(values);
   for (const button of worldButtons) button.hidden = !mapped;
-  if (mapped && mapView) {
-    mapView.set({ world: { map: mapView.world?.map || null,
-      pose: { x: values.map_x_m, y: values.map_y_m, yaw_deg: values.map_yaw_deg, sigma_m: values.map_sigma_m ?? null,
-        sigma_deg: values.map_sigma_deg ?? null, localized: values.map_localized !== 0 },
-      correction: { x: values.map_odom_x_m, y: values.map_odom_y_m, yaw_deg: values.map_odom_yaw_deg } } });
-  }
+  if (mapped && mapView) mapView.set({ world: { map: mapView.world?.map || null, ...mapped } });
   const depth = values.depth_hz > 5;
   replace(state, depth ? badge("running", "ok") : badge("odometry only", "warn"));
   note.textContent = depth ? ""
@@ -274,7 +277,9 @@ async function pollWorld() {
     const answer = await ctx.api(held ? `worldmap?since=${held.revision}` : "worldmap");
     let map = answer.map || null;
     if (map && map.cells === undefined) map = held && held.revision === map.revision ? { ...map, cells: held.cells } : null;
-    mapView.set({ world: { map, pose: answer.pose || null, correction: answer.correction || null } });
+    // With it the path drawn on the Drive page, to see it among the walls here too.
+    mapView.set({ world: { map, pose: answer.pose || null, correction: answer.correction || null },
+      route: answer.path?.points?.length ? answer.path : null });
   } catch {
     // The next pass asks again.
   } finally {
