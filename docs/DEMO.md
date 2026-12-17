@@ -28,6 +28,8 @@ are as they were.
 | `agile_step_v3`: the camera policy on a 5 cm step | no |
 | v6's obstacle record was without the camera's 99 g | corrected: 11 of 27 on the plank course with it |
 | `rl_agile_terrain_v8`: the everyday policy refit with the camera | yes, as an alternative; staggered stance |
+| `rl_agile_terrain_v9`: the everyday policy on the wheel_v2 model, wheels side by side | yes, as an alternative; not run on the robot |
+| `rl_agile_terrain_v9s`: the same with the right stick scissoring the legs, for edges | yes, as an alternative; no body roll, not run on the robot |
 | `rl_stand_up_v4`: stand-up from lying with the legs out | yes, beside v2 |
 | The evaluator's tyre fix (fitted plant with link boxes or hulls) | fixed; stand-up numbers rerun |
 

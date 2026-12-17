@@ -3938,3 +3938,358 @@ Means over the phases of the 12 comparison cases, old to new:
   the controller sources race on building `sandro_sim/tools/closed_loop`
   ("Text file busy"); the comparison then keeps the old `comparison.json`.
   Run one first.
+
+## 33. `agile_terrain_v9` and `agile_terrain_v9s`: the everyday policy on the new model, and what the plank course measures (2026-12-17)
+
+The owner's report after section 32: "the agile policy seemed to degrade
+quite a lot in the v8". No recording came with it. Read here as: v8 bought
+its course score with things that matter in everyday driving (section 29,
+"What it is not"). The aim was a policy with `agile_terrain_v6`'s manners on
+the model of section 32, more robust than v6, and the planks as far as that
+allows. Two policies are kept, both from this night's runs: `agile_terrain_v9`,
+which is v7 refit with a quieter loop and a capped cruise, and
+`agile_terrain_v9s`, the same kind of policy with the legs' fore-aft split on
+the roll stick, which is how a plank is crossed under the wheel speed limiter.
+Before either, the measurements of sections 26-29 had to be looked at again:
+the plank course's count does not mean what those sections took it to mean.
+
+### What the course count measures
+
+`course_runs.py` drives 5.5 m at 0.5 m/s over planks of 1, 1.5, 2 and 2.5 cm,
+each 1.2 m wide, and nobody steers. `scripts/course_falls.py` reads where its
+runs end, and `course_runs.py` now counts the runs in which both tyres went
+over the 2.5 cm plank:
+
+| new model, of 27 | upright at the end (the count so far) | both tyres over the 2.5 cm plank |
+|---|---|---|
+| `agile_terrain_v6` | 15 | 6 |
+| `agile_terrain_v7` | 12 | 4 |
+| `agile_terrain_v8` | 27 | **3** |
+| `agile_terrain_v3`, `fun_split` | 25, 25 | 7, 9 |
+
+Every policy creeps in yaw (below), and on the fitted plants, where the
+tyres' torsion holds nothing, the creep carries it off the planks: v8 is
+0.34 m to the right at the first plank, 0.66 m at the second, and passes the
+2 cm and the 2.5 cm planks 1.0 and 1.4 m to their right, on the bare floor.
+v6 leaves to the left and falls later, turning on the side edge of the hill.
+The counts of sections 26, 28, 29 and 32 are counts of this, not of planks
+crossed; the differences between checkpoints "100 iterations apart" that
+those sections remark on are differences in creep.
+
+`course_runs.py --hold 2` adds the operator who holds the heading
+(`evaluate.run`'s `heading_hold`), so every plank is met square by both
+wheels. The limiter is set explicitly for every policy (`POLICY:wheel_speed_limit=19.5`,
+1 Nm per rad/s; 0: off), so that v6, which was trained without it, is
+measured under the same drives as the others:
+
+| steered, of 27: upright (both tyres over the 2.5 cm plank) | limiter 19.5 rad/s | limiter off |
+|---|---|---|
+| `agile_terrain_v6` | 0 (1) | 19 (27) |
+| `agile_terrain_v7` | 0 (4) | 27 (27) |
+| `agile_terrain_v8` | 27 (26) | 27 (27) |
+| v7 with the heading held 0.1 rad to the left of the course / to the right | 22 (21) / 9 (9) | |
+| v6 the same | 12 (13) / 10 (11) | |
+| v7 at 0.3 m/s; at 0.7 m/s | 23 (0); 0 (0) | |
+
+- **Met square, the 2.5 cm plank is not crossed under the limiter by any
+  policy with its wheels side by side, on any plant**, and it is crossed by
+  v7 in 27 of 27 without the limiter. Section 29 had found this on the stock
+  MJCF's plant only; on the fitted plants the creep had hidden it. The planks
+  up to 2 cm are crossed.
+- What happens at the face (v7, fitted plant): the tyres stop, the body
+  pitches on, the policy asks for wheel speed and the tyres slip on the edge.
+  Without the limiter they spin at 22-23 rad/s with the 1.1 Nm the velocity
+  action leaves there (kd 0.4 times what is left to its 25 rad/s), which holds
+  the body at 0.15-0.19 rad while the wheels creep up the edge in 0.4 s. With
+  it they spin at 18.6-18.8 rad/s, the limiter leaves 1.1 Nm and falling, and
+  the body goes over in 0.5 s. Slower does not help (0.3 m/s: it stays up in
+  front of the plank in 23 runs and crosses in none) and faster is worse.
+  The arithmetic agrees: at 0.5 m/s the robot's kinetic energy lifts it
+  1.3 cm, and a 67 mm tyre meeting a 2.5 cm edge needs a friction of 1.24 to
+  hold on it (0.8 is what the floor has) until it has climbed 1 cm.
+- **One wheel first is the way over**, and there are three ways to get one
+  wheel first: v8's stagger, permanently; an oblique approach (0.1 rad, the
+  left tyre 2.7 cm ahead: v7 22 of 27; the other way round 9, the two sides
+  of the model differ, section 32); and a stagger asked for when it is
+  needed, below.
+- The limiter is still the assumption of section 24: whether the drives
+  apply it in MIT mode is not known. If they do not, v7 and v9 cross this
+  course as they are.
+
+### What v8 is on a flat floor
+
+`scripts/manners_runs.py` (new): the rows of section 29's table that had no
+script, and one more, 8 s at 0.5 m/s straight ahead with nobody steering.
+Fitted plant, where the stock tyre torsion does not hold the heading:
+
+| | v6 | v7 | v8 | `fun_stride` | `flat_level_real` |
+|---|---|---|---|---|---|
+| Yaw creep driving straight, rad/s | +0.017 | -0.009 | -0.030 | -0.004 | -0.020 |
+| Off the line after 3.5 m, m | 0.55 left | 0.32 right | **1.53 right** | 0.03 | 0.35 right |
+
+v8 turns 0.13 rad in the half second after it is engaged, as it takes its
+stagger, and then creeps at 0.035 rad/s, standing as well as driving: 2
+degrees a second, twice v6's. The same on the model of 2026-11-18 (-0.029
+rad/s, 1.48 m): it is v8, not the export. With the lean, the lost height and
+the 14 Hz crossing of section 29 this is the list of what the owner may have
+seen; which of them it was is not known here.
+
+### The runs
+
+All on the model of section 32, 6144 worlds, 15.7 min per 600 iterations.
+Each run's checkpoints went through `scripts/screen_checkpoints.sh` (new):
+the course unsteered and steered, the shoves at full stick under the limiter
+(`fast_runs.py --ask 1.0`), the two yaw tables without the wheel filter and
+the whole left-against-right loop without it and behind 3 Hz. "Steered" is
+the count upright with the policy's own limiter. `v9b` is
+`configs/agile_terrain_v9b.yaml`, and so on; the configs of the runs not
+kept stay in the repository, their checkpoints in the git-ignored `runs/`.
+
+| run | config, from | what | checkpoints | course | steered | shove falls of 18 | yaw tables; whole-loop crossings without the filter |
+|---|---|---|---|---|---|---|---|
+| a | v7's recipe as it is, from v6 | the obvious first run | 100-600 | 1-4 | 0 | 2-3 | 0.20-0.25 / 0.24-0.28; 0.38 at 14 Hz and 0.31 at 27 Hz in two of six |
+| b | `v9b`: half of the planks square to the start, from v6 | the course's plank in training | 200-600 | 10, 3, 3, 3 | 0 | 2-3 | 0.19-0.22 / 0.25-0.27; none |
+| c | `v9c`: b with `fun_split`'s steps (2e-4, noise 0.16), 800 iterations, from v7 | a new way over needs larger steps | 200-800 | 3, 2, 0, 2, 18 | 3, 1, 0, 0, 0 | 3, 0, 0, 4, 0 | 0.18-0.23 / 0.25-0.30; 0.31-0.36 at 14-15 Hz in two |
+| f | `v9b`, from v7 | b from the policy that has the shoves | 200-600 | 3, 20, 5, 6, 5 | 2, 0, 2, 4, 1 | 3, 1, 3, 2, 3 | 0.21-0.25 / 0.26-0.31; none |
+| g | `v9g`: f with `fun_stride`'s yaw weights (`track_yaw` 1.5, `yaw_error` -0.5) | the creep | 300-500 | 3, 3, 4 | 0, 0, 1 | 3, 2, 0 | 0.21-0.26 / 0.29-0.36; 0.35-0.42 at 14 Hz in two |
+| h | `v9h`: g with the forward speed paid for held to 0.85 m/s at the rim | the shoves | 300-600 | 3, 3, 3, 21 | 3 | **0, 0, 0, 0** (cruise 0.70-0.75) | 0.25-0.27 / 0.34-0.37; 0.44 at 27 Hz, 0.31 at 33 Hz |
+| i | `v9i`: h without the yaw weights | | 300-600 | 3, 3, 5, 4 | 3, 3, 1, 0 | **0, 0, 0, 0** (0.69-0.78) | 0.23-0.24 / 0.32-0.33; 0.39 at 27 Hz in one |
+| j | **`agile_terrain_v9.yaml`**: the cap at 0.95 m/s, the margin 0.30 at twice the weight | the gate | 300-600 | 3 | 0, 0, 3, 0 | 1, **0**, 0, 3 (0.78-0.85) | 0.18-0.20 / 0.22-0.27; none in four |
+| l | `v9l`: j with the cap at 0.90 | | 300-600 | 4, 2, 10, 3 | 0, 0, 0, 1 | 0, 1, 0, 0 (0.74-0.78) | 0.19-0.22 / 0.25-0.31; 0.34 at 14 Hz in one |
+| m | `v9m`: j with the cap at 0.85 | | 300-600 | 3 | 0, 0, 1, 1 | **0, 0, 0, 0** (0.70-0.78) | 0.18-0.24 / 0.26-0.27; 0.34 at 14 Hz in one |
+| j, seed 1 | `agile_terrain_v9.yaml` again | how much is the seed | 300-600 | 21, 18, 3, 3 | 3, 0, 0, 0 | 2, 1, 0, 0 (0.79-0.82) | 0.16-0.19 / 0.21-0.27; none in four |
+| s | `agile_terrain_v9s_a.yaml`: `fun_stride` under the limiter, on the square planks, over v6's height range, 800 iterations | the split on the stick | 300-800 | (see below) | 0 without a split | 0 in all six (0.70-0.80) | 0.18-0.25 / 0.22-0.28; 0.32-0.37 at 31-33 Hz or 10 Hz in five of six |
+| t | **`agile_terrain_v9s.yaml`**: s's iteration 700 with v6's slow steps and the margin 0.30 at twice the weight | its gate | 200-600 | | 0 without a split | 0 in all five (0.74-0.81) | 0.13-0.17 / 0.17-0.19; none in five |
+
+What the runs say, apart from the two policies:
+
+- **v7's recipe does not give v7 again.** From v6 (run a) and from v7 itself
+  (f) the shoves fell 1 to 3 runs of 18 at every checkpoint. Every fall is on
+  the stock MJCF with the slow SPI IMU: there the cruise at full stick
+  overshoots (0.89 to 1.02 m/s where the other 15 runs have 0.82 to 0.88;
+  v7: 0.89 to 0.94, and it stands), and section 24 already has the boundary,
+  0.85 m/s survives a 12 N shove and 0.9 does not. v7's "0 of 18" was a
+  checkpoint on the right side of it.
+- **The cap moves the boundary out of the checkpoint's hands.**
+  `commands.wheel_speed_m_s` clips the forward speed that is paid for (the
+  stick still reads 1 m/s at its end). At 0.85: 12 checkpoints of three runs,
+  no shove fall, and a cruise of 0.70 to 0.78 m/s (the policies drive about
+  85 % of what is paid for). At 0.95 and 0.90: 7 clean checkpoints of 12.
+- **Square planks in training did not teach a way over** at v6's steps (b,
+  f) or at `fun_split`'s (c): the falls at the 2.5 cm plank stayed. What the
+  fine-tunes did learn on the new model is to drive straight (creep 0.001 to
+  0.006 rad/s on the fitted plant), so they meet that plank square and fall
+  at it, where v6 and v7 drift past: their unsteered counts (3 of 27 mostly)
+  are lower than v6's and v7's for that reason. A "plank school" (every
+  plank square and within 2.5 m of the start) was planned and not run after
+  the split answered the question.
+- **`fun_stride`'s yaw weights are not what makes it drive straight** here
+  (g against f: 0.005 against 0.001 rad/s) and they raise the yaw tables to
+  0.26 / 0.36.
+- **The tighter margin costs nothing once the cruise is held** (j, m, t): it
+  is what section 26 tried and dropped for one shove fall.
+
+### `agile_terrain_v9`
+
+`configs/agile_terrain_v9.yaml`, from `agile_terrain_v7`, iteration 400 of 600.
+Everything on the model of section 32; the scripts are those of sections 26
+and 29 plus the three above; "fitted" is the fitted plant.
+
+| | v6 | v7 | v8 | **v9** | **v9s** (stick centred unless said) |
+|---|---|---|---|---|---|
+| Standing: pitch, rad (MJCF, nominal) | +0.025 | +0.026 | -0.054 | **+0.009** | -0.010 |
+| Stagger standing, m | 0.000 | 0.000 | 0.074 | 0.000 | 0.000 |
+| Lowest height held when asked for 0.09 m (`default`), m | 0.120 | 0.120 | 0.158 | 0.120 | **0.091** |
+| Pitch RMS, hardware and default, fitted, rad | 0.012-0.015 | 0.014-0.016 | 0.016-0.020 | 0.011-0.014 | 0.011-0.015 |
+| Yaw error there, rad/s | 0.033-0.041 | 0.027-0.034 | 0.037-0.051 | **0.022-0.028** | 0.021-0.031 |
+| Turn at 1.5 rad/s and 0.5 m/s, fitted: left; right, rad/s | 1.55; 1.52 | 1.61; 1.63 | 1.48; 1.63 | 1.54; 1.51 | 1.56; 1.50 |
+| Yaw creep driving straight, fitted, rad/s; off the line after 3.5 m | +0.017; 0.55 m | -0.009; 0.32 m | -0.030; 1.53 m | **+0.006; 0.23 m** | +0.017; 0.27 m |
+| Gate, no wheel filter: yaw table 11-16 / 11-12 | 0.22 / 0.25 | 0.23 / 0.31 | 0.18 / 0.21 | **0.20 / 0.22** | **0.13 / 0.17** |
+| Gate, no wheel filter: whole loop | no crossing | no crossing | 14 Hz, 0.47 | **no crossing** | **no crossing** |
+| Gate behind the 3 Hz filter: yaw table, whole loop | 0.20, 0.36 | 0.27, 0.41 | 0.13, 0.32 | 0.12, no crossing | 0.08, no crossing |
+| Shoves at full stick, limiter 19.5 rad/s: falls of 18 (largest tilt, rad) | 3 | 0 (0.24) | 0 (0.30) | **0** (0.20) | **0** (0.24) |
+| Limiter off | 0 | 0 | 0 | 0 | 0 |
+| Limiter 17.5 rad/s, full stick; 0.8 of it | 17; 1 | 18; 0 | 18; 0 | **3**; 0 | **0**; 0 |
+| Cruise at full stick, m/s: median (range); stop from it | 0.85 (0.84-0.98); 0.40 m | 0.86 (0.80-0.87); 0.41 m | 0.87 (0.86-0.88); 0.42 m | **0.78** (0.76-0.84); 0.37 m | **0.74** (0.73-0.75); 0.37 m |
+| `evaluate --compare`, cases completed of 12 | 12 | 12 | 12 | 12 | 12 |
+| `scripts/standard_runs.py`: six scenarios, four latency profiles, both plants, of 48 | 48 | 48 | 48 | 48 | 48 |
+| Course, nobody steering: upright of 27 (both tyres over the 2.5 cm plank) | 15 (6) | 12 (4) | 27 (3) | **3 (2)** | 0 (0) |
+| Course steered, limiter 19.5: upright (over the plank) | 0 (1) | 0 (4) | 27 (26) | 1 (2) | 0 (0); with 6 cm of split **27 (26)** |
+| Course steered, limiter off | 19 (27) | 27 (27) | 27 (27) | 25 (27) | 22 (27) |
+| Course steered 0.1 rad to the left / to the right of it, limiter 19.5 | 12 / 10 | 22 / 9 | 27 / 27 | 23 / 8 | 14 / 17 |
+| Worst wheel torque RMS with the slow SPI IMU on the MJCF, Nm | 10.8 | 11.7 | 9.2 | 11.7 | |
+
+Against the acceptance:
+
+- **Met.** Symmetric, wheels side by side, level (+0.009 rad; v6 +0.025),
+  v6's height range (0.120 m held, 0.119 to 0.183 reached), pitch as v6 and
+  yaw tracked a third closer; half of v6's creep. The gate: both yaw tables
+  under v6's, no crossing of the whole loop standing, low or high, with or
+  without the wheel filter (v6 and v7 have one behind the filter). No fall
+  in the standard scenarios, none in the 18 shoved runs under the limiter,
+  and 3 of 18 with the limit 2 rad/s lower, where v6, v7 and v8 fall in 17
+  or 18.
+- **Not met: the course.** By the count of sections 26 to 32 v9 is the worst
+  of the four, 3 of 27 against 15 and 12. That count rewards the creep of v6
+  and v7; with every plank met square and the same limiter for all it is 1
+  against 0 and 0, without the limiter 25 against 19 and 27, at an angle of
+  0.1 rad 23 / 8 against 12 / 10 and 22 / 9. So on planks v9 is v7, not
+  better: with the wheels side by side the 2.5 cm plank is not crossed
+  square under the limiter. It was not bought with a stagger.
+- **Slower at full stick**: 0.78 m/s where v6 and v7 drive 0.85 and 0.86.
+  That is the cap, and the shoves are what it pays for.
+- **Chosen among checkpoints.** Of the eight checkpoints of this recipe (two
+  seeds) all pass the gate without the wheel filter, with no crossing, and four have no shove
+  fall; iteration 400 of the first seed was taken for both yaw tables under
+  v6's. With the cap at 0.85 m/s (runs h, i, m) the shoves do not hang on
+  the checkpoint and the cruise is 0.70 to 0.78: that is the recipe to take
+  if the limiter turns out to be real and harder than modelled.
+- On the stock MJCF with the slow SPI IMU it turns its heading while driving
+  straight (up to 1.2 rad in 8 s; v6 0.5, v7 0.3) and its first turn on the
+  spot reaches 0.8 of 1.5 rad/s (v6 0.9): the stiff tyre torsion of that
+  model, not the robot's plant; the wheel torque there is v7's.
+
+### `agile_terrain_v9s`: the split on the roll stick
+
+`fun_stride` (section 19) is v6 with the fourth command, the roll, as the
+legs' fore-aft split in metres, and nothing in `RlPolicyController` knows
+the difference. Measured as it is, with the limiter and the course steered:
+no split 0 of 27, 3 to 5 cm of split asked 24 to 26 upright and 20 to 22
+over the plank, 7 cm and more upright in 27 and over it in 4 or none. So a
+few centimetres asked for when a plank comes do what v8's 7 cm do all the
+time. `fun_stride` drives 0.66 m/s at full stick, has 0.11-0.15 m of
+height and was never trained with the limiter.
+
+`configs/agile_terrain_v9s_a.yaml`: `fun_stride` with v7's limiter in the
+loop instead of its wheel speed constraint, half of the planks square,
+v6's height command range (the split that is paid for shrinks with the
+legs' reach, as in section 19), the cap at 0.95 m/s, half of the commands
+with no split and a quarter of the rest a stride. 800 iterations; iteration
+700 crosses in 27 of 27 with 4 and with 6 cm, and has a crossing of the
+whole loop at 32.6 Hz of 0.34 standing low. `configs/agile_terrain_v9s.yaml`:
+from that iteration, v6's slow steps and the margin at 0.30 with twice the
+weight, 600 iterations, the last one kept. The quiet loop needs a little
+more split to cross:
+
+| steered, limiter 19.5, of 27: upright (both tyres over the 2.5 cm plank) | |
+|---|---|
+| split 0; 4 cm; 5 cm | 0 (0); 9 (9); 23 (24) |
+| **6 cm; 8 cm**; 10 cm (the right axle ahead) | **27 (26); 27 (25)**; 24 (27) |
+| -6 cm; -8 cm (the left axle ahead) | 23 (23); **27 (26)** |
+| 8 cm, limiter off; behind the 3 Hz wheel filter | 26 (25); 21 (20) |
+| 8 cm at 0.3 m/s; at 0.7 m/s | 24 (1); 13 (27) |
+| 8 cm, nobody steering | 27 (0) |
+| the steps course (3 to 6 cm) with 8 cm; v8 | 0; 17 |
+
+`scripts/stride_runs.py` (`fun_stride`'s 18 runs): no fall, the splits held
+as asked, +-14 cm when the stick is thrown end to end at 1 Hz, nothing but
+the tyres on the floor, leg torque up to 2.8 Nm, wheels to 12.7 rad/s.
+
+What it is not:
+
+- **Not automatic.** With the stick centred it is v9 at a plank: 0 of 27.
+  The operator has to see the edge and hold the stick; 6 to 8 cm is between
+  a third and a half of the stick's travel (16 cm at its end), and 4 cm is
+  not enough on the fitted plants. The Drive page could hold a split on a
+  button; not built.
+- **Not for every speed.** At 0.3 m/s it stops in front of the 2.5 cm plank
+  and stays up (24 of 27, over it in 1); at 0.7 m/s it gets over in 27 and
+  falls after it in 14. 0.5 m/s is what was trained on the course's kind of
+  plank and what works.
+- **Not for taller edges**: nothing over on the steps course (3 to 6 cm),
+  where v8 stays up in 17.
+- **No body roll.** The stick that rolls the body in v6 to v9 scissors the
+  legs here; `expressive` and the routines that roll (Sway) are not for it.
+- **The slowest of the five at full stick**, 0.74 m/s.
+- It creeps as v6 does (+0.017 rad/s), and with a split held and nobody
+  steering it leaves the course's planks to a side like the others (27
+  upright, none over the last plank): the planks row is with an operator.
+- Do not add the wheel filter: behind 3 Hz it loses the plank in 6 runs.
+
+Against the acceptance at the stick's centre it meets every point v9 meets,
+with a quieter gate (0.13 / 0.17), no shove fall even at 17.5 rad/s, and the
+whole height range (0.091 m held, where v6 to v9 stop at 0.120).
+
+### The other deployed policies on the new model
+
+Measured, none retrained:
+
+| | model of 2026-11-18 | model of 2026-12-17 |
+|---|---|---|
+| `flat_level_real`, `--lag-sweep`: 5-15 Hz share of the wheel effort at 0, 35, 50, 80 ms of lag, `hardware` | 0.01, 0.03, 0.04, 0.16 | 0.01, 0.04, 0.05, 0.19 |
+| the same, `default`; `push` | 0.01, 0.03, 0.06, 0.09; 0.02, 0.09, 0.15, 0.20 | 0.01, 0.03, 0.07, 0.10; 0.03, 0.10, 0.18, 0.22 |
+| `flat_level_real`, the 12 lag-sweep cases; `--compare` (section 32) | completed | completed |
+| `stand_up_v4`, CAD outline: standard; `--held`; `--hard`; `--grid` | 180; 354; 300; 392 (section 30) | 180 of 180; 352 of 360; 300 of 300; 392 of 392 |
+| `stand_up_v4`, link boxes: the same four | 180; 354; 300; 391 | 180; 353; 300; 392 |
+| `stand_up_v4`, up in (median; longest), outline standard | 0.95 s; 1.98 s (section 32) | 0.88 s; 2.62 s |
+
+- `flat_level_real` (`rl_flat_level`) is what it was: its record is no wheel
+  ringing from 0 to 80 ms of lag, and the share of the wheel effort at 5 to
+  15 Hz moved by 0.03 at most. Its gate does not depend on the model (the
+  policy and the measured plants). Kept.
+- `stand_up_v4` is what it was within two starts of 360 on the held legs.
+  Kept; `data/fallen_states*.npz` were not made again, since nothing was
+  trained on them. Make them (`python -m sandro_rl.fallen`, with
+  `--held 0.5 --hulls 32` for the bank `stand_up_v4.yaml` reads) before the
+  next stand-up run.
+- The demo policies run their routines: `scripts/routine_runs.py`, 32 runs,
+  no fall, nothing but the tyres on the floor, wheels at 19.4 rad/s at most.
+  Their own scripts: `fun_one_leg_v4` 54 of 54 holds, no fall, 93 % on the
+  left tyre alone; `fun_one_leg_long` 54 of 54, no fall; `fun_bow`,
+  `fun_stride`, `fun_show` (36 of 36 hops) no fall; `fun_hop_high` 108 of
+  108 hops, 11.1 to 13.3 cm; `fun_split` 27 of 27 on the steered course;
+  `fun_one_leg` 1 fall of 18, as in its record. One change: `fun_fast` asked
+  for 1.0 m/s under the limiter falls at a shove in 1 run of 18 (section 24:
+  none). Nothing retrained.
+
+### Deployed
+
+`rl_agile_terrain_v9` and `rl_agile_terrain_v9s`, on the panel's list only,
+both without the wheel filter. `rl_agile_terrain_v6` stays what the gamepad
+switch and the defaults use; `rl_agile_terrain_v8` stays as it is (it starts
+behind the 3 Hz filter, where its crossing is 0.32). The two new policies'
+fingerprints were taken again after their blocks went into
+`sandro_real_overrides.yaml`: the file is part of the fingerprint and the
+blocks are all that changed in it. Neither has run on the robot.
+
+### What to expect on the robot, and what to record
+
+- `rl_agile_terrain_v9` should feel like v6: level, low when asked, the
+  same turns. Different: it should hold a straight line better with the
+  stick centred, and its top speed is a tenth lower. If v6 or v8 buzzes
+  where v9 does not, that is the gate's prediction (no crossing with or
+  without the filter); if v9 buzzes, the Drive page's filter switch is the
+  first thing to try and the recording is worth more than the fix.
+- `rl_agile_terrain_v9s`: the right stick's left-right axis scissors the
+  legs. Before a door sill or a cable cover, hold it a third to half way to
+  one side and drive on at half stick. Try a 1.5 to 2 cm edge first.
+- **The measurement that decides the planks**: the robot held off the floor,
+  `rl_agile_terrain_v6`, full stick forward for 3 s, recorded with
+  `policy_record.py` (`/joint_states` is enough). If the wheels pass 19.5
+  rad/s with torque left, the limiter of section 24 is not in the MIT path,
+  v7 and v9 cross this course square as they are, and the cap in v9 costs
+  speed for nothing (`v9b` from v7 is then the recipe).
+- For "degraded in v8": one recording each of `rl_agile_terrain_v8` and
+  `rl_agile_terrain_v6` standing for 10 s and then driving straight for 3 m
+  with the stick's yaw untouched, `/imu_broadcaster/imu` and the
+  controller's `diagnostics`. The simulation says v8 turns 7 degrees as it
+  is engaged, creeps 2 degrees a second and ends 1.5 m off the line after
+  3.5 m; if the robot's tyres hold the heading, it will not, and then the
+  lean, the height and the roll buzz are the candidates.
+
+### Assumptions and open issues
+
+- The limiter is modelled, not measured (section 24). Every "under the
+  limiter" above stands or falls with it.
+- The owner's "degraded" was read as section 29's list. The creep found
+  here is a candidate, not a finding about the robot.
+- The fitted plant has no tyre torsion and no wheel friction to speak of;
+  the robot's floor has some. The creep numbers are that plant's.
+- The course is one layout, 0.5 m/s, planks 10 cm deep. The steered count
+  is a harder test than a person driving, who rarely meets an edge within a
+  degree of square; the 0.1 rad rows are the nearer ones to that.
+- `course_runs.py` without `--hold` still prints the count the earlier
+  sections quote, so those rows can be made again; it should not be used to
+  choose a policy.
+- Not run: the yaw chirp on the fitted plant (`sim_ringing.py`, section
+  29's "standing: yaw 5-15 Hz" row), videos of the two policies.
