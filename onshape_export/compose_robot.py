@@ -19,12 +19,18 @@ rigid sub-assembly instances with their articulated exports:
   4. mjSpec.attach() each sub-assembly model at its base-link frame (joints,
      actuators, sites, equalities are prefixed automatically with the
      Onshape instance name) and store the recovered assembly joint angles
-     as a keyframe "assembly"
-  5. self-check: recompile at that keyframe and verify every geom lands
-     where the rigid export had it
+     as a keyframe "assembly". A leg export is first completed where its
+     Onshape assembly leaves the joint at the wheel axis open: the loop
+     closure, a loose bearing, a wheel without material (load_leg; each
+     prints a WARNING, and each is something to mend in the CAD)
+  5. the floating model with the "stand" keyframe: the axle at
+     stand_pose.STAND_AXLE_M from the right leg's motors, the left leg
+     matched to it, the centre of mass over the axle
+  6. self-check: recompile at the assembly keyframe and verify every geom
+     lands where the rigid export had it
 
 Usage:
-    python compose_robot.py [--export] [--freejoint] [--sub leg --sub leg_left]
+    python compose_robot.py [--export] [--sub leg --sub leg_left]
 """
 from __future__ import annotations
 
@@ -289,6 +295,152 @@ def set_hub_inertials(spec: mujoco.MjSpec, masses, d435_mesh=None):
               f"(D435 {D435_KG} kg, bracket {camera_kg - D435_KG:.3f} kg)")
 
 
+def load_wheel_mass():
+    """The weighed wheel (hub, tyre, motor rotor) of sim_identified.yaml masses, kg."""
+    import yaml
+
+    masses = (yaml.safe_load(IDENTIFIED_YAML.read_text()) or {}).get("masses") or {}
+    return float(masses["wheel_kg"])
+
+
+def _full_inertia(body):
+    fi = np.asarray(body.fullinertia, dtype=float)
+    return np.array([[fi[0], fi[3], fi[4]], [fi[3], fi[1], fi[5]], [fi[4], fi[5], fi[2]]])
+
+
+def _set_inertial(body, mass, com, I):
+    body.explicitinertial = True
+    body.mass, body.ipos, body.iquat = mass, com, [1, 0, 0, 0]
+    body.fullinertia = [I[0, 0], I[1, 1], I[2, 2], I[0, 1], I[0, 2], I[1, 2]]
+
+
+def load_leg(xml: Path, wheel_kg: float, quiet: bool = False) -> mujoco.MjSpec:
+    """A leg export as a spec, with what its Onshape assembly leaves out put back.
+
+    The five-bar closes at the wheel axis: the lower link that carries the
+    wheel and the other lower link turn about it. Three things about that
+    joint depend on how the CAD assembly is mated and filled in, and since
+    the wheel_v2 / manovella 2 remodel (2026-11-25) the export lacks all three:
+
+    - the loop closure. onshape-to-robot writes it from a mate connector named
+      closing_*; without one the export is an open chain. It is rebuilt at the
+      wheel axis, where the assembly's own pose has both lower links. That
+      pose is taken as assembled: nothing here can tell a leg that was left
+      open in the CAD, so the link lengths are printed;
+    - a part of the closure joint that is not fastened to either link (its
+      bearing) comes out as a free body. One on the wheel axis goes to the
+      lower link without the wheel, where earlier exports had it; any other
+      free part is dropped;
+    - a wheel whose parts carry no material has no inertia. It gets wheel_kg
+      at uniform density over its parts' volumes (tools/sync_model.py scales
+      a wheel that has a CAD mass to the same wheel_kg).
+    """
+    def say(text):
+        if not quiet:
+            print(f"{xml.parent.name}: {text}")
+
+    spec = mujoco.MjSpec.from_file(str(xml))
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    mujoco.mj_kinematics(model, data)
+    names = [mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, j) for j in range(model.njnt)]
+    wheels = [j for j, n in enumerate(names) if re.fullmatch(r"wheel(_[rl])?", n)]
+    passive = [j for j, n in enumerate(names) if n.startswith("passive_")]
+    if len(wheels) != 1 or len(passive) != 2:
+        raise SystemExit(f"{xml}: expected one wheel and two passive joints, found {names}")
+    wj = wheels[0]
+    suffix = names[wj][len("wheel"):]
+    wheel_id = int(model.jnt_bodyid[wj])
+    carrier_id = int(model.body_parentid[wheel_id])
+    lower = {int(model.jnt_bodyid[j]): j for j in passive}
+    if carrier_id not in lower:
+        raise SystemExit(f"{xml}: the wheel is not on a lower link")
+    other_id = next(b for b in lower if b != carrier_id)
+    anchor, axis = data.xanchor[wj].copy(), data.xaxis[wj] / np.linalg.norm(data.xaxis[wj])
+
+    def body_pose(b):
+        return pose44(data.xpos[b], R=data.xmat[b].reshape(3, 3))
+
+    def spec_body(b):
+        return spec.body(mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, b))
+
+    def off_axis(p):
+        rel = np.asarray(p) - anchor
+        return float(np.linalg.norm(rel - (rel @ axis) * axis))
+
+    # -- parts fastened to nothing
+    other = spec_body(other_id)
+    T_other = np.linalg.inv(body_pose(other_id))
+    for body in list(spec.worldbody.bodies)[1:]:
+        bid = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, body.name)
+        T_free = body_pose(bid)
+        on_axis = body.geoms and all(
+            off_axis((T_free @ pose44(g.pos, g.quat))[:3, 3]) < POS_TOL for g in body.geoms)
+        if on_axis:
+            for g in body.geoms:
+                T = T_other @ T_free @ pose44(g.pos, g.quat)
+                other.add_geom(g.classname, type=g.type, meshname=g.meshname, material=g.material,
+                               pos=T[:3, 3], quat=mat2quat(T[:3, :3]))
+            A = T_other @ T_free
+            parts = [(other.mass, np.asarray(other.ipos, dtype=float), _full_inertia(other)),
+                     (body.mass, A[:3, :3] @ np.asarray(body.ipos) + A[:3, 3],
+                      A[:3, :3] @ _full_inertia(body) @ A[:3, :3].T)]
+            m = sum(p[0] for p in parts)
+            c = sum(p[0] * p[1] for p in parts) / m
+            _set_inertial(other, m, c, sum(I + inertia_about_origin(k, x - c, 0.0) for k, x, I in parts))
+            say(f"WARNING: part '{body.name}' ({body.mass * 1000:.1f} g) is fastened to nothing in "
+                f"the Onshape assembly; it lies on the wheel axis, so it rides on '{other.name}'")
+        else:
+            say(f"WARNING: part '{body.name}' is fastened to nothing in the Onshape assembly "
+                f"(a free body); dropped")
+        spec.delete(body)
+
+    # -- the loop closure
+    if not any(e.type == mujoco.mjtEq.mjEQ_CONNECT for e in spec.equalities):
+        lengths = []
+        for b, tag in ((other_id, "1"), (carrier_id, "2")):
+            T = np.linalg.inv(body_pose(b))
+            lengths.append(off_axis(data.xanchor[lower[b]]))
+            for end, along in (("", 0.0), ("_z", 0.1)):
+                p = T[:3, :3] @ (anchor + along * axis) + T[:3, 3]
+                spec_body(b).add_site(name=f"closing_manovelle_meeting{suffix}_{tag}{end}",
+                                      pos=p, group=3)
+        for end in ("", "_z"):
+            spec.add_equality(type=mujoco.mjtEq.mjEQ_CONNECT, objtype=mujoco.mjtObj.mjOBJ_SITE,
+                              name1=f"closing_manovelle_meeting{suffix}_1{end}",
+                              name2=f"closing_manovelle_meeting{suffix}_2{end}")
+        say(f"WARNING: the export has no loop closure (no closing_* mate connector in the Onshape "
+            f"assembly); rebuilt at the wheel axis of the assembly pose, lower links "
+            f"{lengths[0] * 1000:.2f} and {lengths[1] * 1000:.2f} mm")
+
+    # -- the wheel's inertia
+    wheel = spec_body(wheel_id)
+    if wheel.mass < 1e-6:
+        V, S, I = 0.0, np.zeros(3), np.zeros((3, 3))
+        for g in range(model.ngeom):
+            if (model.geom_bodyid[g] != wheel_id or model.geom_group[g] != 2
+                    or model.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH):
+                continue
+            mid = model.geom_dataid[g]
+            R = np.empty(9)
+            mujoco.mju_quat2Mat(R, model.geom_quat[g])
+            verts = model.mesh_vert[model.mesh_vertadr[mid]:model.mesh_vertadr[mid]
+                                    + model.mesh_vertnum[mid]] @ R.reshape(3, 3).T + model.geom_pos[g]
+            faces = model.mesh_face[model.mesh_faceadr[mid]:model.mesh_faceadr[mid]
+                                    + model.mesh_facenum[mid]]
+            vol, com, inertia = solid_properties(verts.astype(float), faces)
+            V, S, I = V + vol, S + vol * com, I + inertia_about_origin(vol, com, inertia)
+        if V <= 0.0:
+            raise SystemExit(f"{xml}: the wheel body has neither mass nor parts")
+        com = S / V
+        I_com = (I - inertia_about_origin(V, com, np.zeros((3, 3)))) * wheel_kg / V
+        _set_inertial(wheel, wheel_kg, com, I_com)
+        say(f"WARNING: the wheel's parts carry no material in Onshape; {wheel_kg} kg spread over "
+            f"their {V * 1e6:.0f} cm3, inertia about the axle "
+            f"{float(np.diag(I_com)[2]) * 1e6:.0f} kg mm2")
+    return spec
+
+
 def strip_side_suffix(spec: mujoco.MjSpec):
     """Drop trailing _r/_l on joint and actuator names (mates were named per side)."""
     ren = {}
@@ -461,9 +613,13 @@ def main():
                          "above ~2 with the cylinder tire colliders: a stiff "
                          "velocity servo interacts badly with cylinder-plane "
                          "contact and the robot cannot balance")
-    ap.add_argument("--stand-extension", type=float, default=0.7,
-                    help="stand keyframe ride height as a fraction of max leg "
-                         "extension (0 keeps the CAD assembly pose)")
+    ap.add_argument("--stand-axle", type=float, nargs=2, default=stand_pose.STAND_AXLE_M,
+                    metavar=("FORWARD_M", "DOWN_M"),
+                    help="stand keyframe: the axle from the midpoint of the right leg's motor "
+                         "axes, forward (inner to outer motor) and down")
+    ap.add_argument("--stand-extension", type=float, default=None,
+                    help="instead: the way from the CAD assembly pose to the maximum leg "
+                         "extension, as a fraction (0 keeps the CAD assembly pose)")
     ap.add_argument("--imu-board", default=IMU_BOARD_PATTERN,
                     help="regex of the BNO085 board's mesh name on the torso; the "
                          "IMU frame is derived from that part")
@@ -485,11 +641,12 @@ def main():
     client = Client(logging=False, creds=robot_cfg.config_file)
     robot_occ, robot_instances = assembly_occurrences(client, robot_cfg)
 
+    wheel_kg = load_wheel_mass()
     subs: dict[str, SubAssembly] = {}
     for d in sub_dirs:
         cfg = Config(str(d))
         xml = d / "robot.xml"
-        spec = mujoco.MjSpec.from_file(str(xml))
+        spec = load_leg(xml, wheel_kg)
         model = spec.compile()
         data = mujoco.MjData(model)
         mujoco.mj_kinematics(model, data)
@@ -631,7 +788,7 @@ def main():
 
     n_motors = 0
     for sub, side, T_by_body, _ in instances:
-        child = mujoco.MjSpec.from_file(str(sub.xml))
+        child = load_leg(sub.xml, wheel_kg, quiet=True)
         strip_side_suffix(child)
         if args.motor_mass > 0:
             n_motors += add_motor_masses(child, args.motor_mass)
@@ -641,7 +798,7 @@ def main():
         # only the tires need contact; the linkage's collision meshes would
         # grind against each other and fight the loop-closure constraints
         for g in child.geoms:
-            if g.meshname != "tire":
+            if not re.search(stand_pose.TYRE_MESH, g.meshname):
                 g.contype = 0
                 g.conaffinity = 0
         T = T_by_body[1]
@@ -724,7 +881,7 @@ def main():
     # ---- floating-base variant with a symmetric computed spawn pose --------
     # (physical-space IK across sides; see stand_pose.py -- the two leg
     # exports have unrelated joint zeros, so angles must never be copied)
-    stand_pose.build_floating(out, args.stand_extension)
+    stand_pose.build_floating(out, args.stand_extension, axle=tuple(args.stand_axle))
 
     # -- self-check: recompile from disk at the assembly keyframe; geoms must
     # land where the rigid export had them (compiled poses on both sides)

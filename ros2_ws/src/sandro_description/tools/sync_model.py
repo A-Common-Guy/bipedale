@@ -41,8 +41,8 @@ PHYSICS_TIMESTEP_S = 1.0 / (CONTROL_RATE_HZ * PHYSICS_STEPS_PER_CONTROL_CYCLE)
 # increase when the robot rolls forward on both sides. The raw export has the
 # left wheel hinge pointing the opposite way and unrelated leg zeros per side.
 JOINT_FRAMES = {
-    "right_motor_inner": (+1.0, -0.31663584),
-    "right_motor_outer": (-1.0, +0.63591621),
+    "right_motor_inner": (+1.0, +0.12016996),
+    "right_motor_outer": (-1.0, +0.76281447),
     "right_wheel": (+1.0, +0.00000000),
     "left_motor_inner": (+1.0, -0.81789191),
     "left_motor_outer": (-1.0, +1.10314611),

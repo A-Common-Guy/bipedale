@@ -22,12 +22,29 @@ Run standalone to rebuild the floating model from an existing robot_full.xml
 from __future__ import annotations
 
 import argparse
+import re
 from pathlib import Path
 
 import mujoco
 import numpy as np
 
 HERE = Path(__file__).parent
+
+# Mesh names of the tyre part: `tire` until 2026-11, `wheel_tyre_v2` since the
+# wheel_v2 part studio (prefixed with the side once the legs are attached). Its
+# rim and bead ring do not touch the floor.
+TYRE_MESH = r"(^|_)(tire|wheel_tyre(_v\d+)?)$"
+# The stand keyframe: the axle in the reference (right) leg's plane, from the
+# midpoint of its two motor axes, m: (forward, along the line from the inner
+# to the outer motor; down, square to it). Until 2026-12 the keyframe was 0.7
+# of the way from the pose the Onshape assembly happened to be left in to the
+# maximum leg extension. That gave this point; with the assembly posed 42 mm
+# higher for the wheel_v2 export the same rule gave an axle 13 mm lower and
+# 27 mm further forward, the body pitched 7.4 deg the other way to stand over
+# it. The simulation, the evaluator and the training start on this keyframe
+# and controllers.yaml's model values refer to it, so it is a number now and
+# not a property of the CAD pose.
+STAND_AXLE_M = (-0.0111, 0.1849)
 
 LEG_JOINTS_ALL = ("motor_inner", "motor_outer",
                   "passive_biella_inner", "passive_biella_outer")
@@ -131,7 +148,7 @@ def replace_tire_collision(spec: mujoco.MjSpec):
             continue
         meshname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_MESH,
                                      model.geom_dataid[g])
-        if not meshname.endswith("tire"):
+        if not re.search(TYRE_MESH, meshname):
             continue
         b = int(model.geom_bodyid[g])
         wj = [j for j in range(model.njnt) if model.jnt_bodyid[j] == b]
@@ -171,7 +188,9 @@ def replace_tire_collision(spec: mujoco.MjSpec):
                       group=3, rgba=[0.8, 0.2, 0.2, 0.4])
         n_replaced += 1
     if n_replaced:
-        print(f"replaced {n_replaced} mesh tire colliders with cylinders")
+        print(f"replaced {n_replaced} mesh tire colliders with cylinders: "
+              + ", ".join(f"{name} r {j[3] * 1000:.1f} mm x {2 * j[5] * 1000:.1f} mm"
+                          for name, j in jobs.items()))
     return n_replaced
 
 
@@ -296,6 +315,38 @@ def extend_stand(model, data, sides, n, fraction, step=0.02, max_steps=500):
     return ext
 
 
+def place_stand(model, data, sides, n, axle, steps=40):
+    """Walk the reference leg's axle to `axle` (STAND_AXLE_M) in small steps
+    from the pose it is in, the other leg's wheel center matched in-plane at
+    every step. Acts on data.qpos."""
+    ref, other = sides
+    wj = jid(model, f"{ref}_wheel")
+    mujoco.mj_kinematics(model, data)
+    inner = data.xanchor[jid(model, f"{ref}_motor_inner")].copy()
+    outer = data.xanchor[jid(model, f"{ref}_motor_outer")].copy()
+    P = np.eye(3) - np.outer(n, n)
+    forward = P @ (outer - inner)
+    forward /= np.linalg.norm(forward)
+    start = data.xanchor[wj].copy()
+    pivot = (inner + outer) / 2
+    down = np.cross(forward, n)
+    if down @ (start - pivot) < 0:  # the side the leg is on
+        down = -down
+    goal = pivot + axle[0] * forward + axle[1] * down
+    goal += n * (n @ (start - goal))  # along the axle the leg cannot move
+    for t in np.linspace(0.0, 1.0, steps + 1)[1:]:
+        if leg_solve(model, data, ref, LEG_JOINTS_ALL,
+                     target=(1 - t) * start + t * goal, n_axis=n) > 1e-8:
+            raise SystemExit(f"stand pose: the {ref} leg does not reach {axle}")
+        if leg_solve(model, data, other, LEG_JOINTS_ALL,
+                     target=data.xanchor[wj].copy(), n_axis=n) > 1e-8:
+            raise SystemExit(f"stand pose: the {other} leg does not follow the {ref} one")
+    mujoco.mj_kinematics(model, data)
+    rel = start - pivot
+    print(f"stand axle: from the CAD pose ({(rel @ forward) * 1000:+.1f}, {(rel @ down) * 1000:.1f}) "
+          f"to ({axle[0] * 1000:+.1f}, {axle[1] * 1000:.1f}) mm forward, down of the {ref} motors' midpoint")
+
+
 def orient_and_ground(model, data, sides):
     """Rotate the free base so the wheel axle is world-y and the COM is above
     it, then set the base height so the tires just touch the floor at z=0.
@@ -357,10 +408,13 @@ def report_symmetry(model, data, sides):
     return inplane, mis
 
 
-def build_floating(robot_xml: Path, fraction: float, out: Path | None = None):
+def build_floating(robot_xml: Path, fraction: float | None = None, out: Path | None = None,
+                   axle=STAND_AXLE_M):
     """Create robot_full_floating.xml with a symmetric 'stand' keyframe from an
     existing composed robot_full.xml (uses its 'assembly' keyframe as the
-    branch-correct start; no Onshape API access needed)."""
+    branch-correct start; no Onshape API access needed). The axle goes to
+    `axle`, or with `fraction` that part of the way from the CAD pose to the
+    maximum leg extension."""
     robot_xml = Path(robot_xml)
     out = out or robot_xml.with_name("robot_full_floating.xml")
 
@@ -388,7 +442,9 @@ def build_floating(robot_xml: Path, fraction: float, out: Path | None = None):
         raise SystemExit(f"expected 2 legs, found {sides}")
 
     n = symmetric_stand(model, data, sides, q_by_joint)
-    if fraction > 0:
+    if fraction is None:
+        place_stand(model, data, sides, n, axle)
+    elif fraction > 0:
         extend_stand(model, data, sides, n, fraction)
     orient_and_ground(model, data, sides)
     inplane, mis = report_symmetry(model, data, sides)
@@ -434,11 +490,15 @@ def build_floating(robot_xml: Path, fraction: float, out: Path | None = None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--robot-xml", default=HERE / "robot" / "robot_full.xml", type=Path)
-    ap.add_argument("--stand-extension", type=float, default=0.7,
-                    help="stand ride height as a fraction of max leg extension "
-                         "(0 keeps the CAD pose, symmetrized)")
+    ap.add_argument("--stand-axle", type=float, nargs=2, default=STAND_AXLE_M,
+                    metavar=("FORWARD_M", "DOWN_M"),
+                    help="stand keyframe: the axle from the midpoint of the right leg's motor "
+                         "axes, forward (inner to outer motor) and down")
+    ap.add_argument("--stand-extension", type=float, default=None,
+                    help="instead: the way from the CAD assembly pose to the maximum leg "
+                         "extension, as a fraction (0 keeps the CAD pose, symmetrized)")
     args = ap.parse_args()
-    build_floating(args.robot_xml, args.stand_extension)
+    build_floating(args.robot_xml, args.stand_extension, axle=tuple(args.stand_axle))
 
 
 if __name__ == "__main__":

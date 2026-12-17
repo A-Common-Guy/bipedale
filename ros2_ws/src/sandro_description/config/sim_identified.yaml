@@ -21,6 +21,9 @@ tyre:
   # radius instead: axle height and the axle-to-ground lever are right, the
   # vertical spring of the tyre is missing. The simulated rolling radius is
   # then this too; the controllers' model.wheel_radius_m follows it.
+  # wheel_v2 (CAD of 2026-11-25: tyre 0.0742 m free again, 22 mm wide, 10 mm
+  # of tyre on a 64 mm rim) has not been measured under load: this is still
+  # the earlier tyre's radius.
   radius_m: 0.0672
   condim: 4
   # Torsional friction from the turning comparison (recordings/*2026-09-20):
@@ -76,7 +79,10 @@ actuators:
 #                            both lower cranks, the wheel motor stator and the
 #                            two coupling shafts to the upper cranks; split
 #                            between the two in the CAD proportion
-#   wheel_kg                 each wheel joint body: hub, tyre, motor rotor
+#   wheel_kg                 each wheel joint body: hub, tyre, motor rotor.
+#                            Weighed with the wheel of before wheel_v2, whose
+#                            parts carry no material in Onshape; its inertia
+#                            is this mass over their volume (compose_robot.py)
 #   camera_kg                the RealSense D435 and its front bracket: the
 #                            jointless camera body. Not on the scale on
 #                            2026-10-21, so it comes on top of total_kg. Not
