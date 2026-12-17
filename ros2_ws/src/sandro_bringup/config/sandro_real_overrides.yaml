@@ -229,6 +229,32 @@ rl_agile_terrain_v8:
       imu_offset_rad: 0.016
     action:
       wheel_differential_filter_hz: 3.0
+# The everyday policy on the model of 2026-12-17 (wheel_v2; sandro_rl/docs/DESIGN.md
+# section 33): v7 with a quieter loop and its cruise held to about 0.78 m/s at full
+# stick, wheels side by side, standing level. No shove fall at full stick under the
+# wheel speed limiter as modelled, 3 in 18 with the limit 2 rad/s lower (v6 17, v7
+# and v8 18). Yaw tables 0.20 / 0.22, no crossing of the whole loop with or without
+# a wheel filter: deployed without one, as trained. A 2.5 cm edge met square is not
+# crossed under the limiter (as v6 and v7): rl_agile_terrain_v9s is for that. On
+# the panel's list only; not run on the robot.
+rl_agile_terrain_v9:
+  ros__parameters:
+    observation:
+      imu_offset_rad: 0.016
+# The same kind of policy with the right stick's left-right axis as the legs'
+# fore-aft split, in metres where the others have a roll in radians, as
+# rl_fun_stride (commands.roll_rad 0.16: the right wheel 16 cm ahead of the left one
+# at full stick right; sandro_rl/docs/DESIGN.md section 33). Wheels side by side
+# with the stick centred. Before an edge, hold the stick about half way to a side
+# (6 to 8 cm of split) and drive on at 0.5 m/s: one wheel meets the edge first, and
+# the 2.5 cm plank is crossed in 25-26 of 27 simulated runs under the limiter with
+# no fall. It has no body roll command. Yaw tables 0.13 / 0.17, no crossing: no
+# wheel filter, and none should be added (behind 3 Hz it falls at the plank in 6
+# runs of 27). On the panel's list only; not run on the robot.
+rl_agile_terrain_v9s:
+  ros__parameters:
+    observation:
+      imu_offset_rad: 0.016
 
 # The odometry and local map (sandro_perception) take the same physical IMU mounting
 # as the controllers above.
