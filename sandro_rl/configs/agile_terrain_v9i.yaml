@@ -1,0 +1,11 @@
+# agile_terrain_v9h without v9g's yaw weights: the fine-tunes on the new model
+# drive straight on the fitted plant without them (0.001-0.005 rad/s of creep
+# where v6 has 0.017), and with them the yaw tables rise to 0.26 / 0.36
+# (docs/DESIGN.md 33).
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9i.yaml --resume policies/agile_terrain_v7 --out runs/agile_v9_i
+inherit: agile_terrain_v9b.yaml
+
+env:
+  commands:
+    wheel_speed_m_s: 0.85

@@ -1,0 +1,31 @@
+# First stage of agile_terrain_v9s.yaml, with fun_stride's steps. The everyday
+# policy with the split on the roll stick: fun_stride (v6 with the
+# fourth command as the legs' fore-aft split, docs/DESIGN.md 19) under the wheel
+# speed limiter, on the planks met square, over v6's height range. Wheels side by
+# side unless asked; a few centimetres of split asked for before a threshold let
+# one wheel meet it at a time, which is how agile_terrain_v8 crosses the course
+# (docs/DESIGN.md 33).
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9s_a.yaml --resume policies/fun_stride --out runs/agile_v9_s
+inherit: fun_stride.yaml
+
+env:
+  action:
+    wheel_speed_limit: {probability: 0.7, limit_rad_s: [17.5, 21.5], gain_nm_s_rad: [0.5, 2.0]}
+  terrain:
+    planks: {square: {fraction: 0.5, jitter_rad: 0.15}}
+  commands:
+    height_m: [0.09, 0.19]
+    wheel_speed_m_s: 0.95         # as agile_terrain_v9j
+    roll_zero_probability: 0.5
+    split:
+      wave_probability: 0.25
+
+  constraints:
+    wheel_speed: null             # fun_stride's 17 rad/s: the limiter is in the loop here, and
+                                  # under the constraint fun_stride drives 0.66 m/s at full stick
+
+train:
+  iterations: 800
+  learning_rate: 1.0e-4
+  desired_kl: 0.008

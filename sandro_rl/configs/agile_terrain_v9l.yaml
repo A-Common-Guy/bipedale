@@ -1,0 +1,8 @@
+# agile_terrain_v9 with the cap at 0.90 m/s (docs/DESIGN.md 33).
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9l.yaml --resume policies/agile_terrain_v7 --out runs/agile_v9_l
+inherit: agile_terrain_v9.yaml
+
+env:
+  commands:
+    wheel_speed_m_s: 0.90

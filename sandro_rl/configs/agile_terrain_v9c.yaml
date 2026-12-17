@@ -1,0 +1,13 @@
+# The square planks of agile_terrain_v9b with larger steps (fun_split's and
+# agile_terrain_v8a's): a new way over a plank met with both wheels at once is
+# not found at v6's learning rate and action noise (docs/DESIGN.md 33). To be
+# followed by v6's slow steps for the margin.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9c.yaml --resume policies/agile_terrain_v7 --out runs/agile_v9_c
+inherit: agile_terrain_v9b.yaml
+
+train:
+  iterations: 800
+  learning_rate: 2.0e-4
+  desired_kl: 0.01
+  resume_log_std: -1.8

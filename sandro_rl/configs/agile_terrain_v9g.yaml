@@ -1,0 +1,13 @@
+# agile_terrain_v9b with the yaw rate held closer (fun_stride's weights): the
+# everyday policies creep in yaw on the fitted plant, standing and driving
+# (agile_terrain_v6 +0.017 rad/s, v8 -0.035; fun_stride, trained with these
+# weights, -0.004; docs/DESIGN.md 33).
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9g.yaml --resume policies/agile_terrain_v7 --out runs/agile_v9_g
+inherit: agile_terrain_v9b.yaml
+
+env:
+  rewards:
+    weights:
+      track_yaw: 1.5
+      yaw_error: -0.5

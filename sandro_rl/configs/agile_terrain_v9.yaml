@@ -1,0 +1,34 @@
+# The everyday policy on the model of 2026-12-17 (wheel_v2, the remodelled lower
+# links; docs/DESIGN.md 32 and 33): agile_terrain_v7 fine-tuned with
+#   - half of the planks square to the line from the start (terrain.py,
+#     planks.square), as the evaluator's course has them;
+#   - the forward speed that is paid for held to 0.95 m/s at the rim
+#     (commands.wheel_speed_m_s; the policies drive about 85 % of it): under the
+#     limiter as modelled a cruise of 0.85 m/s survives a 12 N shove and one of 0.9
+#     does not, and fine-tunes without the cap cruise at 0.80-1.02 m/s from one
+#     checkpoint to the next;
+#   - the margin at 0.30 with twice the weight (v6: 0.35, 1).
+# Wheels side by side. Met square, a 2.5 cm plank is not crossed under the limiter
+# (no policy with the wheels side by side does): agile_terrain_v9s.yaml is the one
+# for that.
+#
+# policies/agile_terrain_v9 is this run's iteration-400 checkpoint.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9.yaml --resume policies/agile_terrain_v7 --out runs/agile_v9_j
+#     scripts/screen_checkpoints.sh runs/agile_v9_j 300 400 500 600
+#     uv run python scripts/manners_runs.py policies/agile_terrain_v9
+#     uv run python ../recordings/sysid_2026-11-12/course_runs.py --hold 2 policies/agile_terrain_v9
+#     MUJOCO_GL=egl uv run python scripts/fast_runs.py policies/agile_terrain_v9 --ask 1.0 [--limit 17.5]
+#     uv run python ../recordings/yaw_loop_margin.py policies/agile_terrain_v9 [--filter 3]
+inherit: agile_terrain_v7.yaml
+
+env:
+  terrain:
+    planks: {square: {fraction: 0.5, jitter_rad: 0.15}}
+  commands:
+    wheel_speed_m_s: 0.95
+
+train:
+  loop_margin:
+    coef: 2.0
+    margin: 0.30

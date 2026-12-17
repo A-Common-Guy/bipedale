@@ -1,0 +1,12 @@
+# agile_terrain_v9's recipe with half of the planks square to the line from the
+# start (terrain.py, planks.square): a robot driving straight out meets their
+# face with both wheels at once, as on the evaluator's course. A plank at a
+# random yaw, as in every agile_terrain so far, is met at an angle, one wheel
+# first (docs/DESIGN.md 33).
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9b.yaml --resume policies/agile_terrain_v6 --out runs/agile_v9_b
+inherit: agile_terrain_v7.yaml
+
+env:
+  terrain:
+    planks: {square: {fraction: 0.5, jitter_rad: 0.15}}

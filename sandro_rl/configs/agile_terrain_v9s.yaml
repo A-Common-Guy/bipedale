@@ -1,0 +1,29 @@
+# The everyday policy with the legs' fore-aft split on the roll stick (docs/DESIGN.md
+# 33): wheels side by side unless asked, v6's height range, the wheel speed limiter
+# in the loop. Met square, a 2.5 cm plank is not crossed under the limiter by any
+# policy with its wheels side by side; with 6 to 8 cm of split asked for (the right
+# stick to a side: full stick is 16 cm) one wheel meets it first, as in
+# agile_terrain_v8, and this one crosses it in 25-26 runs of 27 and falls in none.
+#
+# Two stages. agile_terrain_v9s_a.yaml: fun_stride (v6 with the fourth command as
+# the split, section 19) under the limiter, on the planks met square, over v6's
+# height range, 800 iterations; its iteration 700 crosses with 4 cm of split but
+# has a crossing of the whole left-against-right loop at 31-33 Hz of 0.34 standing
+# low. This file: from that checkpoint, v6's slow steps and the margin at 0.30 with
+# twice the weight. policies/agile_terrain_v9s is its last iteration.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9s_a.yaml --resume policies/fun_stride --out runs/agile_v9_s
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9s.yaml --resume runs/agile_v9_s_ck700 --out runs/agile_v9_t
+#     uv run python ../recordings/sysid_2026-11-12/course_runs.py --hold 2 policies/agile_terrain_v9s:split=0.06 policies/agile_terrain_v9s
+#     uv run python scripts/stride_runs.py policies/agile_terrain_v9s
+#     uv run python ../recordings/yaw_loop_margin.py policies/agile_terrain_v9s [--filter 3]
+inherit: agile_terrain_v9s_a.yaml
+
+train:
+  iterations: 600
+  learning_rate: 5.0e-5
+  desired_kl: 0.005
+  resume_log_std: -2.5
+  loop_margin:
+    coef: 2.0
+    margin: 0.30

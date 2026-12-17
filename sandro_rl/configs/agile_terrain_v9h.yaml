@@ -1,0 +1,13 @@
+# agile_terrain_v9g with the forward speed that is paid for held to 0.85 m/s at
+# the rim (commands.wheel_speed_m_s, as fun_show and fun_fast_v2 have it): under
+# the limiter as modelled a cruise of 0.85 m/s survives a 12 N shove and one of
+# 0.9 does not (docs/DESIGN.md 24), and whether a fine-tune of v6 or v7 cruises at
+# 0.80 or at 0.91 m/s at full stick changes from checkpoint to checkpoint
+# (docs/DESIGN.md 33). The stick still reads 1 m/s at its end.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v9h.yaml --resume policies/agile_terrain_v7 --out runs/agile_v9_h
+inherit: agile_terrain_v9g.yaml
+
+env:
+  commands:
+    wheel_speed_m_s: 0.85

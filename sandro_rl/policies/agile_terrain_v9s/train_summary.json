@@ -1,0 +1,9 @@
+{
+ "env_steps": 88473600,
+ "wall_s": 981.8797192573547,
+ "env_steps_per_s": 90106.35240222403,
+ "physics_steps_per_s": 1081276.2288266884,
+ "compile_s": 41.65998196601868,
+ "num_envs": 6144,
+ "gpu": "cuda:0"
+}
