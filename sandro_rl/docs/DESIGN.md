@@ -4179,7 +4179,7 @@ more split to cross:
 | 8 cm, limiter off; behind the 3 Hz wheel filter | 26 (25); 21 (20) |
 | 8 cm at 0.3 m/s; at 0.7 m/s | 24 (1); 13 (27) |
 | 8 cm, nobody steering | 27 (0) |
-| the steps course (3 to 6 cm) with 8 cm; v8 | 0; 17 |
+| the steps course (3 to 6 cm) steered: with 8 cm; stick centred; v8; v9 | 22 (0); 0; 17 (0); 0 |
 
 `scripts/stride_runs.py` (`fun_stride`'s 18 runs): no fall, the splits held
 as asked, +-14 cm when the stick is thrown end to end at 1 Hz, nothing but
@@ -4196,8 +4196,17 @@ What it is not:
   and stays up (24 of 27, over it in 1); at 0.7 m/s it gets over in 27 and
   falls after it in 14. 0.5 m/s is what was trained on the course's kind of
   plank and what works.
-- **Not for taller edges**: nothing over on the steps course (3 to 6 cm),
-  where v8 stays up in 17.
+- **Not for taller edges.** On the steps course (3 to 6 cm) with 8 cm of
+  split it stays up in 22 runs of 27 (v8 in 17) and, like v8, never has both
+  tyres over the 6 cm plank; which of the 3, 4 and 5 cm planks were crossed
+  was not counted.
+- **It leans back while a split is held**, 0.06 rad, as v8 always does, and
+  the legs give less than is asked at the height it stands at when engaged
+  (0.17 m): 3.3, 5.0, 6.8 and 7.4 cm for 4, 6, 8 and 10 asked. The table's
+  centimetres are the ones asked.
+- **Chosen among checkpoints.** With 6 cm the five checkpoints of the second
+  stage stay up in 22, 14, 19, 25 and 27 runs of 27 (iterations 200 to 600);
+  the gate and the shoves are the same in all five. The last was taken.
 - **No body roll.** The stick that rolls the body in v6 to v9 scissors the
   legs here; `expressive` and the routines that roll (Sway) are not for it.
 - **The slowest of the five at full stick**, 0.74 m/s.
