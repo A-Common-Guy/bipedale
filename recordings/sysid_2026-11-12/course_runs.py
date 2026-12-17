@@ -41,9 +41,11 @@ def one(job):
     extra = (dict(kv.split("=") for kv in filt.split(",")) if "=" in filt
              else ({"differential_filter": filt} if filt else {}))
     sim = {**e.PROFILES[profile], **PLANTS[plant], **extra}
-    out = Path(f"/tmp/course_runs/{Path(policy).name}{filt}{'_hold' if HOLD else ''}{f'_v{SPEED:g}' if SPEED else ''}"
+    out = Path(f"/tmp/course_runs/{Path(policy).name}{filt}{'_steps' if STEPS else ''}{'_hold' if HOLD else ''}"
+               f"{f'_v{SPEED:g}' if SPEED else ''}"
                f"_{plant.replace(' ', '')}_{profile}_{seed}.csv")
-    e.SCENARIOS["course_slow"] = list(e.EXTRA_SCENARIOS["course_slow"])    # a worker runs many jobs
+    for name in ("course_slow", "steps"):                                   # a worker runs many jobs
+        e.SCENARIOS[name] = list(e.EXTRA_SCENARIOS[name])
     if SPEED:
         e.SCENARIOS["course_slow"] = ["2,0,0", f"{5.5 / SPEED:.1f},{SPEED},0", "2,0,0", "2,0,2.5", f"{2.0 / SPEED:.1f},{SPEED},0",
                                       "2,0,0"]
@@ -52,8 +54,9 @@ def one(job):
         # the first drive on, for a policy whose fourth command is the split (fun_stride,
         # agile_terrain_v9s). Not an evaluator option.
         split = sim.pop("split")
-        phases = e.SCENARIOS["course_slow"]
-        e.SCENARIOS["course_slow"] = [phases[0]] + [f"{ph},0,{split}" for ph in phases[1:]]
+        name = "steps" if STEPS else "course_slow"
+        phases = e.SCENARIOS[name] if name == "course_slow" else list(e.EXTRA_SCENARIOS[name])
+        e.SCENARIOS[name] = [phases[0]] + [f"{ph},0,{split}" for ph in phases[1:]]
     if OBLIQUE:
         out = out.with_name(out.name.replace("_hold", f"_hold_o{OBLIQUE:g}"))
         phases = e.SCENARIOS["course_slow"]
