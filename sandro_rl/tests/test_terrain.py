@@ -77,6 +77,26 @@ def test_obstacles_do_not_touch_each_other_or_the_floor(world):
     assert not robot_free
 
 
+def test_square_planks_face_the_start_and_the_others_keep_their_draw(world):
+    """planks.square (agile_terrain_v9): the first half of the planks lie square to the line
+    from the start; without the option, and for every other obstacle, the layout is unchanged."""
+    spec, m, t, _, _ = world
+    cfg = {**CFG, "planks": {**CFG["planks"], "square": {"fraction": 0.5, "jitter_rad": 0.1}}}
+    squared = terrain.Terrain(RobotSpec.load(spec.scene, model=m), cfg)
+    key = jax.random.PRNGKey(5)
+    pos, quat = (np.asarray(x) for x in t.layout(key))
+    pos2, quat2 = (np.asarray(x) for x in squared.layout(key))
+    np.testing.assert_array_equal(pos, pos2)
+    yaw = 2 * np.arctan2(quat2[:, 3], quat2[:, 0])
+    radial = np.arctan2(pos2[:, 1], pos2[:, 0])
+    off = np.abs((yaw - radial + np.pi) % (2 * np.pi) - np.pi)
+    planks = [k for k, kind in enumerate(squared.kinds) if kind == "plank"]
+    assert len(planks) == 4
+    assert (off[planks[:2]] <= 0.1 + 1e-5).all()
+    rest = [k for k in range(len(squared.kinds)) if k not in planks[:2]]
+    np.testing.assert_array_equal(quat[rest], quat2[rest])
+
+
 def test_ground_height_matches_ray_casts(world):
     _, m, t, _, _ = world
     d = mujoco.MjData(m)

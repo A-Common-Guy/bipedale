@@ -199,6 +199,16 @@ class Terrain:
         radius = jax.random.uniform(keys[1], (n,), minval=r_lo, maxval=jp.maximum(r_hi, r_lo + 0.1))
         angle = jax.random.uniform(keys[2], (n,), minval=-math.pi, maxval=math.pi)
         yaw = jax.random.uniform(keys[3], (n,), minval=-math.pi, maxval=math.pi)
+        # planks.square: {fraction, jitter_rad}: the first `fraction` of the planks lie square to
+        # the line from the start, so a robot driving straight out meets their face with both
+        # wheels at once, as on the evaluator's course (a plank at a random yaw is met at an
+        # angle, one wheel first). The others keep their draw.
+        square = (self.cfg.get("planks") or {}).get("square") or {}
+        if float(square.get("fraction", 0.0)) > 0.0:
+            planks = [k for k, kind in enumerate(self.kinds) if kind == "plank"]
+            chosen = np.zeros(n, bool)
+            chosen[planks[:int(round(float(square["fraction"]) * len(planks)))]] = True
+            yaw = jp.where(jp.asarray(chosen), angle + float(square.get("jitter_rad", 0.0)) * yaw / math.pi, yaw)
         pos = jp.stack([radius * jp.cos(angle), radius * jp.sin(angle), height], -1)
         quat = jp.stack([jp.cos(0.5 * yaw), jp.zeros(n), jp.zeros(n), jp.sin(0.5 * yaw)], -1)
         return pos, quat
