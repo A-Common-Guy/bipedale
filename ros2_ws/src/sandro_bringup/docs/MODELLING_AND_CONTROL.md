@@ -73,7 +73,7 @@ Leg velocities come from the Jacobian, leg forces map to motor torques by
 | CoM height above axle `L` | 0.654 × leg height | 0.121 m at the 0.1855 m keyframe |
 | Body pitch inertia `I` about CoM | 0.0295 + 0.15 (h − 0.1855) kg m² | |
 | CoM fore-aft | over the axle at planar x = 0.045 | keyframe axle sits 11 mm behind it |
-| Track | 0.304 m (physical), 0.273 m tyre spacing in CAD | yaw kinematics only |
+| Track | 0.304 m (physical, before wheel_v2), 0.267 m tyre spacing in CAD (0.273 before) | yaw kinematics only |
 | Joint friction (sim) | 0.1 Nm Coulomb, 0.01 Nm s/rad | all six hinges |
 | IMU noise (sim) | 0.017 on quaternion, 0.002 rad/s gyro | about 1° attitude noise |
 

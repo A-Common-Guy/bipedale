@@ -81,6 +81,22 @@ its box collides, and `onshape_export/camera_mount.py` turns it into the
 the `imu` frame, which `test/test_description.py` checks. Parts not fastened
 in the Onshape assembly come out as free bodies and are dropped with a
 warning.
+
+Read the WARNING lines of the legs. The five-bar closes at the wheel axis,
+and `compose_robot.py` (`load_leg`) completes a leg export whose assembly
+leaves that joint open: without a mate connector named `closing_*` it
+rebuilds the loop closure at the wheel axis of the pose the assembly is in
+(and prints the lower link lengths, which must be 130 mm), a bearing fastened
+to nothing on that axis rides on the lower link without the wheel, and a
+wheel whose parts carry no material gets `masses.wheel_kg` at uniform density
+over their volume. The tyre is the part named `tire` or `wheel_tyre_v*`
+(`stand_pose.TYRE_MESH`); its collider is a cylinder named
+`<wheel body>_tire_cyl`, which `sync_model.py` and `sandro_rl` look for.
+
+The `stand` keyframe does not follow the pose the assembly is left in: the
+axle is `stand_pose.STAND_AXLE_M` from the right leg's motor axes
+(`--stand-axle`), the left leg matched to it and the centre of mass over the
+axle.
 The board's own axes are the `imu_chip` site; the real driver's
 `imu_mount_yaw_rad` (`urdf/sandro.urdf.xacro`) must match its yaw, which
 `test/test_description.py` checks. Then run:
@@ -95,7 +111,9 @@ commands are deterministic; unchanged files are not rewritten. Then rerun
 `tools/derive_joint_frames.py --check` from an environment with `mujoco`, and
 update `JOINT_FRAMES` if the export moved a joint frame. A changed body also
 moves the whole-body controller's model (`model.com_height_per_leg_height`,
-`model.pitch_inertia_*`, `model.yaw_inertia_kgm2` in
-`sandro_bringup/config/controllers.yaml`): evaluate them in `mjcf/scene_ros2.xml`
-over the leg-height range, and refresh the `sandro_rl` policies
-(`sandro_rl/docs/DESIGN.md`, refresh procedure).
+`model.pitch_inertia_*`, `model.yaw_inertia_kgm2`, `model.wheel_inertia_kgm2`
+in `sandro_bringup/config/controllers.yaml`): `tools/wbc_model.py` evaluates
+them in `mjcf/scene_ros2.xml` over the leg-height range and prints them next
+to the file's. Then refresh the `sandro_rl` policies
+(`sandro_rl/docs/DESIGN.md`, refresh procedure). `sync` does not delete a
+mesh the export no longer uses: `git rm` it from `mjcf/assets`.

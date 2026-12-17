@@ -219,17 +219,25 @@ whole_body_controller:
       # the stand keyframe; CoM and pitch inertia fitted over 0.16-0.20 m.
       # The D435 and its bracket (camera_kg, 0.099) raised the CoM 2.5 mm and
       # the pitch inertia 5 %, the yaw inertia 0.6 % at the stand keyframe.
+      # Re-evaluated with sandro_description/tools/wbc_model.py on the export
+      # of 2026-12-17 (wheel_v2, the remodelled lower links): CoM ratio
+      # 0.808 to 0.805 and pitch inertia 0.0443 to 0.0445 by that tool, inside
+      # the rounding here; the wheel and the yaw inertia moved.
       body_mass_kg: 4.584             # weighed 4.825 kg plus the camera, minus two 170 g wheels
       wheel_mass_kg: 0.170
-      wheel_inertia_kgm2: 0.00064     # hub, tyre and rotor plus armature
+      # wheel_v2 about its axle plus armature. Its parts carry no material
+      # in Onshape: the weighed 170 g of the earlier wheel spread over their
+      # volume (compose_robot.py); 0.00064 for the earlier wheel. Not weighed.
+      wheel_inertia_kgm2: 0.00080
       # Loaded radius: the airless tyres squash about 7 mm from the CAD's
       # 0.0742 (sandro_description/config/sim_identified.yaml tyre.radius_m).
       # On the robot this is also the rolling radius until measured.
       wheel_radius_m: 0.0672
       track_width_m: 0.304
-      # Whole robot about the vertical through its CoM, wheels' spin inertia
-      # reflected through the track included (identified MJCF, stand pose).
-      yaw_inertia_kgm2: 0.094
+      # Whole robot, wheels as rigid parts of it, about the vertical through
+      # its CoM (identified MJCF, stand pose; tools/wbc_model.py). 0.094
+      # until wheel_v2 brought the tyres 3 mm closer to the body each.
+      yaw_inertia_kgm2: 0.091
       # Time constant with which the measured axle follows its commanded
       # fore-aft offset: 60 to 85 ms on the robot (fourth run, controller-side
       # impedance; compare_runs.py leg_lag_ms), 55 to 65 ms in MuJoCo with the
