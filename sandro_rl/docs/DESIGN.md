@@ -3783,3 +3783,158 @@ The stand-up sweeps write a CSV per run to `/tmp/stand_up_runs`, 39 GB for
 the eight suites of section 30: `/tmp` is memory on the workstation and filled
 during this rerun. Delete the folder between suites.
 
+
+## 32. The CAD of 2026-11-25: wheel_v2 and the remodelled lower links in the model (2026-12-17)
+
+The Onshape document changed after the export of 2026-11-18 (section 28): a
+new wheel (part studio `wheel_v2`), `manovella 2` with a cup for the wheel
+motor, `manovella 1`, `biella`, `perno biella`, a BMS on the body. The model
+was exported again (`8536e9e`, `6a8aa95`), nothing was trained, and the
+policies of sections 26-30 were measured on the model before and after.
+For the existing policies the change is small: the standard scenarios do not
+move, `agile_terrain_v8` and `stand_up_v4` keep their records,
+`agile_terrain_v7` loses the planks.
+
+### What changed in the model
+
+| | export of 2026-11-18 | export of 2026-12-17 |
+|---|---|---|
+| Total mass, kg | 4.924 | 4.924 (the weighed masses of `sim_identified.yaml`, not the CAD's) |
+| Lower link with the wheel motor / without, kg (right; left) | 0.494 / 0.176; 0.505 / 0.165 | 0.490 / 0.180; 0.502 / 0.168 (the weighed 0.670 per side, split as in the CAD) |
+| Wheel body: mass; inertia about the axle, without armature | 0.170 kg; 469 kg mm2 | 0.170 kg; 634 kg mm2 |
+| Tyre: free radius; width; contact radius in the model | 74.2; 17.2; 67.2 mm | 74.2; 22.0; 67.2 mm (`tyre.radius_m`, not measured again) |
+| Tyre centres apart; wheel joint anchors apart | 0.2729; 0.2971 m | 0.2669; 0.2801 m |
+| Link lengths (base, upper, lower); motor axes, IMU and camera in the body | 0.09, 0.08, 0.13 m | the same |
+| CoM above the axle at the stand keyframe (IMU frame: forward, up) | +6.7, 138.7 mm | +6.5, 138.2 mm |
+| Body CoM over leg height, 0.16-0.20 m (`wbc_model.py`) | 0.808 | 0.805 |
+| Body pitch inertia at 0.1855 m; per m | 0.0443; 0.188 | 0.0445; 0.183 |
+| Yaw inertia, whole robot at the stand keyframe | 0.0935 | 0.0910 |
+| Torso CoM (the volume centroid of its parts; the BMS is new) | | 1.3 mm from before |
+| Stand keyframe, logical motor angles (right inner, outer) | 0.4187, 0.2262 | 0.4190, 0.2264 |
+| `JOINT_FRAMES` zeros, right inner / outer | -0.3166 / +0.6359 | +0.1202 / +0.7628 (the biella's mate; the left ones did not move) |
+
+The CAD masses of the leg bodies, before the weighed ones replace them
+(right leg, kg): upper cranks 0.0211 and 0.0687 to 0.0169 and 0.0646; the two
+lower links together 0.2816 to 0.2779; the wheel 0.0584 to nothing, its parts
+carry no material. So by the CAD a leg is 12 g lighter without the wheel, and
+the model does not say so: the weighed masses are those of the parts of
+2026-10-21.
+
+### What the export needed
+
+- **The leg assemblies are open at the wheel axis.** Both come out of
+  `onshape-to-robot` without the loop closure (no mate connector named
+  `closing_*`), with the bearing of that joint as a free body, and with a
+  wheel of 1e-9 kg. `compose_robot.py` (`load_leg`) rebuilds the closure at
+  the wheel axis of the pose the assembly is in, both lower links 130.00 mm
+  from it; puts the bearing on the lower link without the wheel, where the
+  earlier exports had it; and gives the wheel `masses.wheel_kg` at uniform
+  density over its parts' 165 cm3. Each prints a WARNING. The composed model
+  passes the tool's own check against the rigid export (0.001 mm).
+- **The tyre's name.** `tire` is `wheel_tyre_v2` (`stand_pose.TYRE_MESH`).
+  The collider is still `<wheel body>_tire_cyl`, so `sources.TYRE_SUFFIX`,
+  `robot.py` and the contract are as they were.
+- **The stand keyframe.** It was 0.7 of the way from the pose the assembly
+  was left in to full leg extension. The assembly is posed 42 mm higher now
+  and the same rule put the keyframe 13 mm higher, 7 mm from the legs'
+  singularity, with the IMU pitched +0.076 rad for -0.052. The evaluator,
+  `fallen.py` and the training's resets start there, so it is fixed now:
+  `stand_pose.STAND_AXLE_M`, the axle 11.1 mm behind and 184.9 mm below the
+  right leg's motor axes, as it was.
+- **The controller's model** (`controllers.yaml`, by
+  `sandro_description/tools/wbc_model.py`, new, which reproduces the file's
+  values on the earlier model): `wheel_inertia_kgm2` 0.00064 to 0.00080,
+  `yaw_inertia_kgm2` 0.094 to 0.091; CoM ratio and pitch inertia stay inside
+  the file's rounding.
+- Three meshes no longer used left `mjcf/assets` (`tire`, `wheel_tire_holder`,
+  `wheelmotorhub`).
+
+Checks on the new model: `sandro_rl.consistency` consistent, `pytest` 114
+passed, bringup 46, gui 113, perception 22, description 13 of 16 (the other
+three expand the xacro with ROS, not installed here; what they compare, the
+IMU and camera frames, did not move), the C++ policy and whole-body cores 22
+and 39. Every policy's fingerprint warns: the MJCF, its meshes and
+`controllers.yaml` changed.
+
+### The policies before and after
+
+Old: a worktree of `a25882d` with its own `sandro_rl` imported (section 28).
+New: `6a8aa95`. No policy was exported again.
+
+| | model of 2026-11-18 | model of 2026-12-17 |
+|---|---|---|
+| `evaluate --compare`, cases completed of 12: v6, v7, v8, `flat_level_real`, `stand_up_v4`, WBC | 12 each | 12 each |
+| Plank course at 0.5 m/s, of 27 (MJCF / fitted / heavy legs): `agile_terrain_v6` | 11 (9 / 1 / 1) | 15 (9 / 4 / 2) |
+| `agile_terrain_v7` | 20 (3 / 8 / 9) | **12** (3 / 3 / 6) |
+| `agile_terrain_v8` | 26 (8 / 9 / 9) | 27 (9 / 9 / 9) |
+| `agile_terrain_v8` behind the 3 Hz filter; v6 without the camera's mass | 27; 26 | 27; 27 |
+| Steps course (`course_runs.py --steps`), of 27: v8; v6 | 22 (9 / 8 / 5); 7 | 21 (9 / 5 / 7); 7 |
+| `fast_runs.py`, falls of 18 under the 19.5 rad/s limiter: v6, v7, v8 | 3, 0, 0 | 3, 0, 0 |
+| the same, cruise m/s (median); tilt at most, rad: v8 | 0.87; 0.30 | 0.87; 0.30 |
+| `stand_up_runs.py --outline policies/stand_up_v4` | 180 of 180, up in 0.95 s (1.98 at most) | 180 of 180, up in 0.88 s (2.62 at most) |
+
+Means over the phases of the 12 comparison cases, old to new:
+
+| | true pitch RMS, rad | speed error RMS, m/s | yaw error RMS, rad/s | wheel torque RMS, Nm (largest phase) |
+|---|---|---|---|---|
+| `agile_terrain_v6` | 0.021 to 0.021 | 0.098 to 0.100 | 0.073 to 0.061 | 3.28 to 3.23 (11.2 to 10.8) |
+| `agile_terrain_v7` | 0.022 to 0.021 | 0.075 to 0.075 | 0.067 to 0.055 | 3.27 to 3.43 (11.9 to 11.7) |
+| `agile_terrain_v8` | 0.020 to 0.019 | 0.087 to 0.086 | 0.063 to 0.060 | 1.81 to 1.73 (9.7 to 9.2) |
+| `flat_level_real` | 0.029 to 0.029 | 0.081 to 0.082 | 0.011 to 0.010 | 0.47 to 0.45 (2.3 to 1.2) |
+| `stand_up_v4` | 0.008 to 0.008 | 0.083 to 0.084 | 0.047 to 0.047 | 0.52 to 0.52 |
+| WBC (old model values on the old model, new on the new) | 0.017 to 0.017 | 0.109 to 0.109 | 0.106 to 0.107 | 0.36 to 0.36 (0.82 to 0.71) |
+
+- On flat ground the new model is the old one for every policy and for the
+  WBC. v6 and v7 follow the yaw rate a little more closely; why was not
+  looked into.
+- The planks separate the policies as the camera's 99 g did (section 28):
+  v7, which sat near the edge on the fitted plants, falls from 20 to 12; v6
+  moves from 11 to 15; v8's staggered stance crosses 27 of 27. v8's steps
+  course is 22 to 21, with runs moving between the two fitted plants.
+- Nothing here shows `agile_terrain_v8` worse on the new model. If it is
+  worse on the robot, the cause is not in what this export changed in the
+  simulation; what the export could not know is listed below.
+
+### Assumptions and open issues
+
+- **`manovella 1` in the export is not the lightened one.** The part the leg
+  assemblies use has 93.0 cm3 (84.4 on 2026-11-18), with a 45 mm bore around
+  the wheel axis that the earlier one did not have. A version of about 69 cm3 is not in the
+  workspace the export reads, or not in the assemblies. Not looked for: it
+  would have taken API requests beyond the export.
+- **Left and right.** There are no mirrored parts in the exported assemblies:
+  both legs use the same thirteen parts (identical STL files; the same
+  element and part ids for the ten compared). What differs between the sides is how one bearing is mated, to
+  the upper crank on the right and to the lower link on the left, which
+  shifts 12 g between the two lower links of a side (0.490 / 0.180 against
+  0.502 / 0.168). The export of 2026-11-18 had the same.
+- **Not measured on the robot with the new parts:** the wheel's mass (the
+  170 g are the earlier wheel's) and inertia; the tyre's radius under load
+  (67.2 mm is the earlier tyre squashed 7 mm; the new tyre is 10 mm of
+  material on a 64 mm rim); the track (`track_width_m` 0.304 and perception's
+  `half_track_m` 0.152 are a measurement with the earlier wheels; the CAD's
+  tyre centres came 6 mm closer); the masses of the links (by the CAD 12 g
+  less per leg). The training randomises the body mass, a payload and the
+  armature (0.5 to 8 times, which covers the wheel's inertia), not the tyre
+  radius.
+- **Whether the robot has these parts** is not known here. The deployed
+  policies and `controllers.yaml` now describe the CAD.
+- **The CAD should be mended**, not the composer: a `closing_*` mate
+  connector at the wheel axis of each leg assembly, the bearing fastened, a
+  material on the three wheel parts. The composer's reconstruction assumes
+  the assembly is posed with the loop closed; it cannot tell a leg left open.
+- The BMS and its holders are in the body's outline and volume centroid but
+  not in its mass: `central_hub_kg` is the weighing of 2026-10-21, without a
+  battery.
+- `data/fallen_states*.npz` (the stand-up task's lying poses) were made on
+  the earlier model and not made again; `stand_up_v4` gets up as before on
+  the new outline. Make them again (`python -m sandro_rl.fallen`) before
+  training a stand-up policy.
+- The Onshape export made about 400 API requests (372 responses new in
+  `~/.cache/onshape-to-robot`: metadata, mass properties and STL of 123
+  parts, three feature lists; the assembly definitions are not cached on
+  disk). Composing again without `--export` asks only for those definitions.
+- Five `evaluate --compare` at once after a change of `controllers.yaml` or
+  the controller sources race on building `sandro_sim/tools/closed_loop`
+  ("Text file busy"); the comparison then keeps the old `comparison.json`.
+  Run one first.
