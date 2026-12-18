@@ -168,6 +168,7 @@ train:
   critic_hidden: [512, 256, 128]
   activation: elu
   symmetry_coef: 0.5            # mirror loss weight (Mittal et al. 2024); 0 disables
+  # equivariant_actor: true     # the mirror symmetry by construction instead (equivariant.py); the mirror loss is then not computed
   # The actor's yaw loop (gyro yaw rate -> opposed wheel command) closed on
   # the robot's measured yaw response, penalised where it would ring on the
   # robot (loop_margin.py; docs/DESIGN.md "The yaw loop on the measured
@@ -185,5 +186,13 @@ train:
     rolloff_hz: [40.0, 45.0]    # above the band (3.2-36.9 Hz), below the policy's Nyquist rate
     command_delay_s: 0.001      # sandro.launch.py's nominal command delay
     samples: 64                 # observations linearised per minibatch
+  # A Lipschitz-constrained policy (lipschitz.py; Chen et al. 2024, arXiv 2410.11825):
+  # coef x E sum_j w_j (d(z . mean)/d o_j)^2 in the PPO loss, z the rollout's own
+  # action noise in deviations. Off by default.
+  lipschitz:
+    coef: 0.0                   # loss weight; 0 disables
+    space: raw                  # raw: against the observation as policy.onnx takes it; normalised: behind the normaliser
+    weights: {default: 1.0}     # w per actor observation component (gravity, gyro, leg_pos, leg_vel, wheel_vel, last_action, command)
+    samples: 0                  # rows of each minibatch the gradient is taken at; 0: all
   checkpoint_every: 100
   eval_every: 50

@@ -30,7 +30,7 @@ import numpy as np
 from flax import struct
 from mujoco import mjx
 
-from . import kinematics, latency, terrain, torque_envelope
+from . import kinematics, latency, reflex, terrain, torque_envelope
 from .interface import (PROFILE_SCALE, goal_observation, profile_known, profile_observation, profile_occluded,
                         profile_shadow, profile_travel, ray_angles, ray_observation)
 from .robot import RobotSpec, rotation_x
@@ -223,6 +223,10 @@ class SandroEnv:
         self.has_split = bool(self.split)
         if self.has_split and not self.has_roll:
             raise ValueError("commands.split needs commands.roll_rad, the largest split in m")
+        # Optional: the edge reflex (commands.split.reflex, reflex.py): a pulse of split added
+        # to the command when the measured wheel speeds and pitch rate say the wheels are
+        # held by an edge, as the deployment controller would add it to the stick.
+        self.reflex = reflex.settings(self.split.get("reflex"))
         # Optional: the roll channel commands the body's pitch instead (commands.lean;
         # roll_rad is then the largest lean in rad, forward positive, and roll_rate_rad_s its
         # rate, both times lean.gain: the controller clips a roll to what the leg heights
@@ -1065,6 +1069,10 @@ class SandroEnv:
         }
         if self.wave:
             info["split_wave"] = self._sample_split_wave(jax.random.fold_in(k[9], 5))
+        if self.reflex is not None:
+            info["reflex"] = reflex.initial(jp)
+            info["reflex_on"] = (jax.random.uniform(jax.random.fold_in(k[9], 6))
+                                 < self.reflex["probability"]).astype(jp.float32)
         if self.has_jump:
             jump_wait, jump_height = self._sample_jump(jax.random.fold_in(k[9], 1))
             info.update({"jump_wait": jump_wait, "jump_timer": jp.float32(-10.0), "jump_height": jump_height,
@@ -1167,6 +1175,14 @@ class SandroEnv:
             common = 0.5 * (action[r] + action[l])
             applied = action.at[r].set(common + info["wheel_differential"]).at[l].set(
                 common - info["wheel_differential"])
+        if self.reflex is not None and self.reflex["wheel_cap_m_s"] > 0.0 and self.wheel_mode == "velocity":
+            # The reflex's cap on the wheels' speed targets while a pulse runs (reflex.wheel_limits);
+            # the observation keeps the policy's own action.
+            scale = self.cfg["action"]["wheels"]["scale_rad_s"]
+            low, high = reflex.wheel_limits(info["reflex"], info["command_ref"][0], self.reflex, self.wheel_radius, jp)
+            wheels_ = self.wheel_idx
+            capped = jp.clip(applied[wheels_], low / scale, high / scale)
+            applied = applied.at[wheels_].set(jp.where(info["reflex_on"] > 0.0, capped, applied[wheels_]))
         new_frame = self._frames(applied, params)
         old_frame = info["frame"]
         delay = params["command_delay"]
@@ -1261,7 +1277,19 @@ class SandroEnv:
         w_ref = ref[1] + (cmd[1] - ref[1]) * (1.0 - math.exp(-self.dt / self.yaw_tau))
         h_ref = ref[2] + jp.clip(cmd[2] - ref[2], -self.h_rate * self.dt, self.h_rate * self.dt)
         if self.has_roll:
-            roll_cmd = self.feasible_roll(cmd[3], h_ref)
+            roll_cmd = cmd[3]
+            if self.reflex is not None:
+                # From the sensors as the policy is about to read them and the forward
+                # reference of the step before, as evaluate.PolicyController does.
+                sensed = self._read_sensors(info)
+                wheel_vel = (sensed[16:22] * params["vel_gain"])[self.wheel_idx]
+                pitch_rate = (params["mount"].T @ sensed[4:7] + params["gyro_bias"])[1]
+                side = (jp.where(jax.random.uniform(jax.random.fold_in(k_cmd, 41)) < 0.5, 1.0, -1.0)
+                        if self.reflex["side"] == 0.0 else jp.float32(self.reflex["side"]))
+                info["reflex"], pulse = reflex.step(info["reflex"], wheel_vel, pitch_rate, ref[0], self.reflex,
+                                                    self.dt, self.wheel_radius, side, jp)
+                roll_cmd = jp.clip(roll_cmd + info["reflex_on"] * pulse, -self.roll_max, self.roll_max)
+            roll_cmd = self.feasible_roll(roll_cmd, h_ref)
             roll_ref = ref[3] + jp.clip(roll_cmd - ref[3], -self.roll_rate * self.dt, self.roll_rate * self.dt)
             info["command_ref"] = jp.array([v_ref, w_ref, h_ref, roll_ref])
         else:
@@ -1373,6 +1401,9 @@ class SandroEnv:
                          if self.has_lean
                          else jp.abs(truth["roll"] - info["command_ref"][3]) if self.has_roll else jp.float32(0.0)),
         })
+        if self.reflex is not None:
+            # The share of the time a pulse is running.
+            metrics["reflex"] = info["reflex_on"] * (info["reflex"][1] > 0.0)
         if self.has_goal:
             metrics["goal_distance"] = truth["goal_dist"]
             metrics["goal_reached"] = reached.astype(jp.float32)
@@ -1385,7 +1416,8 @@ class SandroEnv:
     def metric_names(self):
         names = list(self.cfg["rewards"]["weights"]) + ["err_forward", "err_yaw", "err_height", "cat_delta", "tilt",
                                                         "err_roll"]
-        return (names + (["jump_active", "clearance_min"] if self.has_jump else [])
+        return (names + (["reflex"] if self.reflex is not None else [])
+                + (["jump_active", "clearance_min"] if self.has_jump else [])
                 + (["goal_distance", "goal_reached"] if self.has_goal else [])
                 + (["clearance"] if self.has_pillars else []))
 
@@ -1530,6 +1562,12 @@ class SandroEnv:
             "stand_height": jp.clip((truth["imu_height"] - r.get("stand_height_from_m", 0.0))
                                     / (self.stand_imu_height - r.get("stand_height_from_m", 0.0)), 0.0, 1.0),
         }
+        if "wheel_slip" in w:
+            # The tyres' rim speed against the speed the robot drives at (CTBC's wheel-spin
+            # penalty): tyres spinning on an edge they do not climb, beyond a dead band, capped.
+            rim = self.wheel_radius * (jp.mean(truth["qd"][wheels]) + truth["pitch_rate"])
+            spin = jp.maximum(jp.abs(rim - truth["forward_speed"]) - r.get("wheel_slip_free_m_s", 0.15), 0.0)
+            terms["wheel_slip"] = jp.minimum(spin, 1.0) ** 2
         if "knee_clearance" in truth:
             # A knee within knee_margin_m of the floor (its hinge; the link's end is a
             # bearing housing around it): 0 clear of it, 1 with the hinge on the floor.

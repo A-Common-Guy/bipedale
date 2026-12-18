@@ -37,6 +37,10 @@ def make_agent(env, config: dict):
     if algorithm == "fpo":
         if (config["train"].get("loop_margin") or {}).get("coef", 0.0) > 0:
             raise ValueError("train.loop_margin needs the Gaussian policy's mean (train.algorithm: ppo)")
+        if config["train"].get("equivariant_actor", False):
+            raise ValueError("train.equivariant_actor is the Gaussian policy's (train.algorithm: ppo)")
+        if (config["train"].get("lipschitz") or {}).get("coef", 0.0) > 0:
+            raise ValueError("train.lipschitz needs the Gaussian policy's mean (train.algorithm: ppo)")
         from .fpo import FlowPPO
         return FlowPPO(env, config)
     if algorithm != "ppo":
@@ -260,10 +264,13 @@ def main() -> int:
                   f"cat {row['m/cat_delta']:.4f} kl {row['kl']:.4f} lr {row['learning_rate']:.1e} "
                   f"std {row['action_std']:.3f} sym {row['symmetry']:.4f}"
                   + (f" loop Re {row['loop_re']:.2f} roll-off {row['loop_rolloff']:.2f}"
-                     if getattr(agent, "yaw_loop", None) is not None else ""),
+                     if getattr(agent, "yaw_loop", None) is not None else "")
+                  + (f" lip {row['lipschitz']:.3f}" if getattr(agent, "lipschitz", None) is not None else ""),
                   flush=True)
         extra = {"iteration": i, "env_steps": i * steps_per_iter, "wall_s": time.time() - start,
                  "compile_s": compile_s, "curriculum_stage": stage, "base_config": config}
+        if getattr(agent, "mirror", None) is not None:
+            extra["mirror"] = agent.mirror   # export.py folds the equivariant actor with these
         if i % t["checkpoint_every"] == 0 or i == t["iterations"]:
             checkpoint.save(out, ts, stage_config, env.spec.contract(), extra)
             checkpoint.save(out, ts, stage_config, env.spec.contract(), extra, name=f"checkpoint_{i:05d}")

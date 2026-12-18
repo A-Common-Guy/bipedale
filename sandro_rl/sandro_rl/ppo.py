@@ -11,7 +11,9 @@ Gaussian. Additions:
   - a mirror loss on the actor mean (Mittal et al. 2024) using the robot's
     left-right symmetry;
   - optionally (train.loop_margin) a penalty on the actor's yaw loop gain
-    against the robot's measured yaw response (loop_margin.py).
+    against the robot's measured yaw response (loop_margin.py);
+  - optionally (train.lipschitz) a gradient penalty on the actor mean with
+    respect to its observations (lipschitz.py; Chen et al. 2024).
 One iteration (rollout plus update) is a single jitted function. A policy
 class other than the Gaussian (fpo.py) overrides init, act, sample,
 make_update and exploration.
@@ -26,6 +28,8 @@ import jax.numpy as jp
 import optax
 from flax import struct
 
+from . import equivariant
+from .lipschitz import Lipschitz
 from .loop_margin import make_loop
 from .networks import MLP, Normalizer
 
@@ -77,6 +81,38 @@ class PPO:
         self.loop_margin_coef = float(margin.get("coef", 0.0))
         self.loop_margin_samples = int(margin.get("samples", 64))
         self.yaw_loop = make_loop(env, margin) if self.loop_margin_coef > 0 else None
+        # A strictly left-right equivariant actor (equivariant.py); off: the plain network.
+        self.equivariant = bool(t.get("equivariant_actor", False))
+        self.mirror = equivariant.mirror_maps(env) if self.equivariant else None
+        lip = t.get("lipschitz") or {}
+        self.lipschitz = Lipschitz(env, lip) if float(lip.get("coef", 0.0)) > 0 else None
+
+    def mean(self, params, actor_norm, actor_obs):
+        """The action mean of raw actor observations."""
+        return self.mean_of_normalised(params, self.normaliser(actor_norm)(actor_obs))
+
+    def normaliser(self, actor_norm):
+        """The normaliser the actor reads through: the stored one, made mirror-symmetric
+        for an equivariant actor."""
+        if not self.equivariant:
+            return actor_norm
+        perm, sign = jp.asarray(self.mirror["obs_perm"]), jp.asarray(self.mirror["obs_sign"], jp.float32)
+        mean, var = equivariant.symmetric_statistics(actor_norm.mean, actor_norm.var, perm, sign)
+        return actor_norm.replace(mean=mean, var=var)
+
+    def mean_of_normalised(self, params, x):
+        """The action mean of normalised actor observations."""
+        if not self.equivariant:
+            return self.actor_net.apply(params["actor"], x)
+        env = self.env
+        # The symmetric normaliser commutes with the mirror, so x is mirrored, not actor_obs.
+        return 0.5 * (self.actor_net.apply(params["actor"], x)
+                      + env.mirror_action(self.actor_net.apply(params["actor"], env.mirror_actor_obs(x))))
+
+    def log_std(self, params):
+        if not self.equivariant:
+            return params["log_std"]
+        return equivariant.symmetric_log_std(params["log_std"], jp.asarray(self.mirror["action_perm"]))
 
     def init(self, rng) -> TrainState:
         k1, k2 = jax.random.split(rng)
@@ -93,18 +129,18 @@ class PPO:
 
     def act(self, ts: TrainState, actor_obs):
         """Deterministic action (the exported policy)."""
-        return self.actor_net.apply(ts.params["actor"], ts.actor_norm(actor_obs))
+        return self.mean(ts.params, ts.actor_norm, actor_obs)
 
     def sample(self, ts: TrainState, actor_obs, key):
         """Exploration action and what the update needs of it."""
         p = ts.params
-        mean = self.actor_net.apply(p["actor"], ts.actor_norm(actor_obs))
-        action = mean + jp.exp(p["log_std"]) * jax.random.normal(key, mean.shape)
-        return action, {"log_prob": gaussian_log_prob(action, mean, p["log_std"]), "mean": mean}
+        mean, log_std = self.mean(p, ts.actor_norm, actor_obs), self.log_std(p)
+        action = mean + jp.exp(log_std) * jax.random.normal(key, mean.shape)
+        return action, {"log_prob": gaussian_log_prob(action, mean, log_std), "mean": mean}
 
     def exploration(self, ts: TrainState, batch: Batch):
         """Action noise for the training log (action_std)."""
-        return jp.mean(jp.exp(ts.params["log_std"]))
+        return jp.mean(jp.exp(self.log_std(ts.params)))
 
     # ------------------------------------------------------------ environment
     def make_env_fns(self, model, in_axes, model_params):
@@ -228,9 +264,8 @@ class PPO:
         t = self.cfg
 
         def loss_fn(params, ts: TrainState, mb):
-            obs_a = ts.actor_norm(mb["actor_obs"])
-            mean = self.actor_net.apply(params["actor"], obs_a)
-            log_std = params["log_std"]
+            mean = self.mean(params, ts.actor_norm, mb["actor_obs"])
+            log_std = self.log_std(params)
             log_prob = gaussian_log_prob(mb["action"], mean, log_std)
             ratio = jp.exp(log_prob - mb["log_prob"])
             adv = mb["adv"]
@@ -240,29 +275,36 @@ class PPO:
             entropy = jp.sum(log_std + 0.5 * jp.log(2 * jp.pi * jp.e))
             loss = surrogate + t["value_coef"] * value_loss - t["entropy_coef"] * entropy
             sym = jp.float32(0.0)
-            if t.get("symmetry_coef", 0.0) > 0:
+            # An equivariant actor's mirror loss is zero by construction: not computed.
+            if t.get("symmetry_coef", 0.0) > 0 and not self.equivariant:
                 mirrored = self.actor_net.apply(params["actor"], ts.actor_norm(env.mirror_actor_obs(mb["actor_obs"])))
                 sym = jp.mean(jp.sum((mirrored - env.mirror_action(mean)) ** 2, -1))
                 loss = loss + t["symmetry_coef"] * sym
             margin = {"loop_margin": jp.float32(0.0), "loop_re": jp.float32(0.0), "loop_rolloff": jp.float32(0.0)}
             if self.yaw_loop is not None:
                 # The minibatch is a random draw already: its first rows.
-                mean_fn = lambda o: self.actor_net.apply(params["actor"], ts.actor_norm(o))
+                mean_fn = lambda o: self.mean(params, ts.actor_norm, o)
                 margin["loop_margin"], extra = self.yaw_loop.penalty(
                     mean_fn, mb["actor_obs"][: self.loop_margin_samples])
                 margin.update(extra)
                 loss = loss + self.loop_margin_coef * margin["loop_margin"]
+            lip = jp.float32(0.0)
+            if self.lipschitz is not None:
+                lip = self.lipschitz(lambda o: self.mean(params, ts.actor_norm, o),
+                                     lambda x: self.mean_of_normalised(params, x),
+                                     self.normaliser(ts.actor_norm), mb)
+                loss = loss + self.lipschitz.coef * lip
             old_std, new_std = jp.exp(mb["log_std_old"]), jp.exp(log_std)
             kl = jp.mean(jp.sum(log_std - mb["log_std_old"]
                                 + (old_std ** 2 + (mb["mean"] - mean) ** 2) / (2 * new_std ** 2) - 0.5, -1))
             return loss, {"surrogate": surrogate, "value_loss": value_loss, "entropy": entropy,
-                          "symmetry": sym, "kl": kl, **margin}
+                          "symmetry": sym, "kl": kl, **margin, "lipschitz": lip}
 
         def update(ts: TrainState, batch: Batch, adv, ret, rng):
             n = adv.size
             flat = self.flatten(batch, adv, ret)
             mb_size = n // t["minibatches"]
-            log_std_old = ts.params["log_std"]
+            log_std_old = self.log_std(ts.params)
 
             def epoch(carry, key):
                 ts = carry

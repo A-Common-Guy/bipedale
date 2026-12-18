@@ -1,0 +1,19 @@
+# Experiment: agile_terrain_v10c (the edge reflex) with CTBC's wheel-spin penalty. Held by an
+# edge, v10c spins its tyres at the limiter (18.9 rad/s, 1.26 m/s at the rim) until they
+# grip on top, and at 0.3 m/s the surplus throws it back off a 10 cm plank. The term costs
+# the rim speed beyond 0.15 m/s of the speed driven.
+#
+# Result (docs/DESIGN.md 36): no better. At -5 and at -40 the tyres still reach the limiter
+# 40-80 ms after they meet the edge, the last checkpoints cross the steered course at
+# 0.5 m/s in 24 runs of 27 (-5) and stay up in 10 at 0.3 m/s (both), as v10c does without
+# the term. Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10cw.yaml --resume policies/agile_terrain_v9s --out runs/agile_v10cw_a
+#     ... --set env.rewards.weights.wheel_slip=-40.0 --out runs/agile_v10cw_b
+inherit: agile_terrain_v10c.yaml
+
+env:
+  rewards:
+    wheel_slip_free_m_s: 0.15
+    weights:
+      wheel_slip: -5.0

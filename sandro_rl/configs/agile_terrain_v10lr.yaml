@@ -1,0 +1,14 @@
+# Experiment: agile_terrain_v10l without the action-rate and action-curvature rewards
+# (action_rate -0.02, action_accel -0.01 since base.yaml): whether the gradient penalty
+# replaces them. The loop-margin penalty stays.
+#
+# Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10lr.yaml --resume policies/agile_terrain_v7 --out runs/agile_v10lr_a
+inherit: agile_terrain_v10l.yaml
+
+env:
+  rewards:
+    weights:
+      action_rate: 0.0
+      action_accel: 0.0

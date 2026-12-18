@@ -1,0 +1,44 @@
+# Experiment: the edge reflex (sandro_rl/reflex.py; docs/DESIGN.md 36), after CTBC (Li et
+# al. 2025, arXiv 2509.02986). agile_terrain_v9s crosses a 2.5 cm plank met square under the
+# wheel speed limiter when the operator holds 6-8 cm of split on the roll stick before the
+# edge. Here the split is asked for by the robot: when the measured wheel speeds run ahead of
+# the forward reference while the body pitches on (the tyres held by an edge), a pulse of
+# split goes onto the command channel, in training as RlPolicyController would add it to
+# the stick. The policy is agile_terrain_v9s fine-tuned with that pulse in the loop: wheels
+# side by side until an edge is met, scissored until 0.8 s after the wheels were last held,
+# side by side again.
+#
+# Result (docs/DESIGN.md 36): on the steered course under the limiter, at 0.5 m/s, both
+# tyres are over the 2.5 cm plank and the robot is upright in 27 runs of 27 in six of this
+# config's seven checkpoints (agile_terrain_v9s with the stick centred, and this policy with
+# the reflex taken away: 0). At 0.7 m/s, without the limiter and met at an angle the
+# checkpoints differ (0 to 27): the tyres are over the plank, and the fall comes after it.
+# Slower than 0.35 m/s there is no reflex and the robot stays up in front of the edge.
+# agile_terrain_v10cs.yaml (twice the planks) is the recipe whose checkpoint is kept.
+#
+# Not deployed: RlPolicyController has no reflex (about twenty lines, reflex.step).
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10c.yaml --resume policies/agile_terrain_v9s --out runs/agile_v10c_b [--set seed=1]
+#     uv run python ../recordings/sysid_2026-11-12/course_runs.py --hold 2 [--speed 0.7] runs/agile_v10c_b_ck400:wheel_speed_limit=19.5
+#     uv run python scripts/reflex_pulses.py /tmp/course_runs/agile_v10c_b_ck400*_hold_*.csv      where the pulses started
+#     SANDRO_REFLEX=off ...                      the same policy with the reflex taken away
+#     SANDRO_REFLEX='{"split_m": 0.08}' ... policies/agile_terrain_v9s     the reflex on a policy not trained with it
+inherit: agile_terrain_v9s.yaml
+
+env:
+  commands:
+    split:
+      reflex:
+        slip_m_s: 0.35            # rim speed ahead of the forward reference
+        pitch_rate_rad_s: 0.5     # with the body pitching on
+        min_speed_m_s: 0.35       # slower, an edge stops the robot and it stays up in front of it
+        frames: 2
+        split_m: 0.08
+        hold_s: 0.8
+        rest_s: 0.2
+        side: 0                   # either axle ahead in training; the evaluator puts the right one
+
+train:
+  iterations: 600
+  learning_rate: 1.0e-4
+  desired_kl: 0.008

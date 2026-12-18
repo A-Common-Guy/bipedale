@@ -1,0 +1,15 @@
+# Experiment: agile_terrain_v9's recipe (docs/DESIGN.md 33, run "j") with a strictly
+# left-right equivariant actor (sandro_rl/equivariant.py; Su et al. 2024, arXiv
+# 2403.17320) in place of the mirror loss, which is zero by construction then and is
+# not computed. Same parent (agile_terrain_v7), same steps, same iterations: the
+# only difference is the flag. The resumed network is v7 made symmetric,
+# 1/2 (f(o) + M f(M o)), which is not v7.
+#
+# Not deployed. The exported policy.onnx is a plain MLP of twice the width.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10e.yaml --resume policies/agile_terrain_v7 --out runs/agile_v10e_a
+#     scripts/screen_checkpoints.sh runs/agile_v10e_a 300 400 500 600
+inherit: agile_terrain_v9.yaml
+
+train:
+  equivariant_actor: true

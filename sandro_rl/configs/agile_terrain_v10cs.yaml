@@ -1,0 +1,23 @@
+# Experiment: agile_terrain_v10c (the edge reflex) with twice the planks, three quarters of
+# them square to the line from the start and none further than 3 m from it: more edges met
+# per episode, at every speed. In v10c's two runs the checkpoints agree at 0.5 m/s (27 of 27
+# over the 2.5 cm plank in six of seven) and differ at 0.7 m/s (0 to 27), without the limiter
+# and met at an angle; an edge is met a few times per episode there.
+#
+# Result (docs/DESIGN.md 36): from agile_terrain_v9s, iterations 400 and 600 stay up with
+# both tyres over the plank in 27 (26-27) at 0.5 m/s, 27 (27) at 0.7 m/s, 27 behind the
+# 3 Hz wheel filter and 23-26 without the limiter; iteration 500 in 24, 26, 23 and 9. From
+# a v10c checkpoint (run a) iteration 600 falls after the plank at 0.5 m/s in 14 runs. So
+# more edges help and do not take the choice among checkpoints away.
+# runs/agile_v10cs_b_ck600 is the checkpoint kept. Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10cs.yaml --resume policies/agile_terrain_v9s --out runs/agile_v10cs_b
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10cs.yaml --resume runs/agile_v10c_b_ck400 --out runs/agile_v10cs_a
+inherit: agile_terrain_v10c.yaml
+
+env:
+  terrain:
+    planks:
+      count: 24
+      radius_m: [0.4, 3.0]
+      square: {fraction: 0.75, jitter_rad: 0.15}

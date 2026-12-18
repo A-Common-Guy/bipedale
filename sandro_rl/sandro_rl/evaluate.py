@@ -39,7 +39,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from . import checkpoint, interface, kinematics, sources, torque_envelope
+from . import checkpoint, interface, kinematics, reflex, sources, torque_envelope
 from .interface import PolicyInterface, quat_to_mat
 from .robot import RobotSpec, rotation_x
 from .sources import JOINTS
@@ -631,6 +631,10 @@ class PolicyController:
         self.ray_obs = np.ones(iface.n_rays)
         # Perceptive policies: interface.profile_observation, all unknown until the caller sets it.
         self.profile_obs = np.zeros(iface.n_profile)
+        # The edge reflex (reflex.py): a pulse on the split command when the wheels are held
+        # by an edge, from the measured wheel speeds and pitch rate. reflex_fired counts pulses.
+        self.reflex = iface.reflex
+        self.reflex_state, self.reflex_fired = reflex.initial(), 0
 
     def reset(self, quat, gyro, accel, q, v, height_target):
         heights = self._heights(q)
@@ -669,6 +673,15 @@ class PolicyController:
             yaw_rate = 0.0 if i.has_goal else np.clip(command[1], -i.yaw_max, i.yaw_max)
             target = np.array([np.clip(command[0], -i.v_max, i.v_max), yaw_rate,
                                self.height_command, command[3] if len(command) > 3 else 0.0])
+            if self.reflex is not None:
+                # From what the observation frame holds: the wheel speeds, the gyro's pitch
+                # axis and the forward reference of the step before.
+                was = self.reflex_state[1] > 0.0
+                self.reflex_state, pulse = reflex.step(
+                    self.reflex_state, np.asarray(v, float)[i.wheel_idx], float(gyro[1]), float(self.ref[0]),
+                    self.reflex, i.dt, i.wheel_radius, self.reflex["side"] or 1.0)
+                self.reflex_fired += int(self.reflex_state[1] > 0.0 and not was)
+                target[3] += float(pulse)
             self.ref = i.shape(self.ref, target)
             jump = 0.0
             if i.has_jump:
@@ -693,6 +706,12 @@ class PolicyController:
                 common = 0.5 * (action[2] + action[5])
                 applied = action.copy()
                 applied[2], applied[5] = common + self.differential, common - self.differential
+            if self.reflex is not None and self.reflex["wheel_cap_m_s"] > 0.0 and i.wheels["mode"] == "velocity":
+                # The reflex's cap on the wheels' speed targets while a pulse runs.
+                low, high = reflex.wheel_limits(self.reflex_state, float(self.ref[0]), self.reflex, i.wheel_radius)
+                applied = np.array(applied, dtype=float)
+                applied[i.wheel_idx] = np.clip(applied[i.wheel_idx], low / i.wheels["scale_rad_s"],
+                                               high / i.wheels["scale_rad_s"])
             self.frames = i.frames(applied)
         self.cycle += 1
         return self.frames
@@ -725,6 +744,11 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
     config = meta["config"]
     spec = RobotSpec.load()
     iface = PolicyInterface(config, spec)
+    if os.environ.get("SANDRO_REFLEX") and iface.has_roll and (config["env"]["commands"].get("split")):
+        # SANDRO_REFLEX='{"split_m": 0.08}' (any run script): the edge reflex with these
+        # numbers on a split-commanded policy, whatever it trained with; "off" takes it away.
+        value = os.environ["SANDRO_REFLEX"]
+        iface.reflex = None if value == "off" else reflex.settings(json.loads(value))
     output.with_suffix(".avoid.json").unlink(missing_ok=True)
     lim = spec.limits
     options = SimOptions.from_closed_loop({"seed": str(seed), **sim}, spec.latency)

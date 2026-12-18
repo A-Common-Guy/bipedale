@@ -1,0 +1,14 @@
+# Experiment: a second stage of agile_terrain_v10c (the edge reflex) with agile_terrain_v9s's
+# slow steps, from a first-stage checkpoint, to see whether the checkpoints then differ less
+# on the plank course's harder rows (no limiter, oblique approaches).
+#
+# Result (docs/DESIGN.md 36): they do not. Iterations 400 and 600 stay up on the steered
+# course at 0.5 m/s in 22 and 14 runs of 27 (the parent in 27). Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10cq.yaml --resume runs/agile_v10c_b_ck400 --out runs/agile_v10cq_a
+inherit: agile_terrain_v10c.yaml
+
+train:
+  iterations: 600
+  learning_rate: 5.0e-5
+  desired_kl: 0.005

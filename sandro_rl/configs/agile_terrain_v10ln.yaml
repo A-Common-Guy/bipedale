@@ -1,0 +1,12 @@
+# Experiment: agile_terrain_v10l without the loop-margin penalty (train.loop_margin,
+# on since agile_terrain_v4): whether the gradient penalty on the rate channels alone
+# keeps the yaw loop and the whole left-against-right loop inside the gate.
+#
+# Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10ln.yaml --resume policies/agile_terrain_v7 --out runs/agile_v10ln_a
+inherit: agile_terrain_v10l.yaml
+
+train:
+  loop_margin:
+    coef: 0.0

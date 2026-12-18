@@ -211,6 +211,10 @@ class PolicyInterface:
         self.profile = cfg["observation"].get("profile") or {}
         self.profile_distances = np.asarray(self.profile.get("distances_m", []), float)
         self.n_profile = 4 * len(self.profile_distances)
+        # The edge reflex of a split-commanded policy (reflex.py), None without one.
+        from . import reflex
+        self.reflex = reflex.settings((c.get("split") or {}).get("reflex"))
+        self.wheel_radius = float(lim.wheel_radius_m)
 
     # ------------------------------------------------------------ observation
     def body_rotation(self, quat_wxyz) -> np.ndarray:

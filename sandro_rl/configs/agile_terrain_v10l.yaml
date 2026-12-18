@@ -1,0 +1,18 @@
+# Experiment: agile_terrain_v9's recipe (docs/DESIGN.md 33, run "j") with a
+# Lipschitz-constrained actor (sandro_rl/lipschitz.py; Chen et al. 2024, arXiv
+# 2410.11825): a gradient penalty on the action mean with respect to the raw
+# observation, here on the rate channels only (the gyro, the leg and the wheel
+# velocities, in all four stacked frames), which is where sensor noise and the
+# slow SPI IMU enter. Same parent (agile_terrain_v7), same steps, same iterations.
+#
+# Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10l.yaml --resume policies/agile_terrain_v7 --out runs/agile_v10l_a
+#     ... --set train.lipschitz.coef=0.01     the sweep (0.001, 0.003, 0.01)
+#     scripts/screen_checkpoints.sh runs/agile_v10l_a 300 400 500 600
+inherit: agile_terrain_v9.yaml
+
+train:
+  lipschitz:
+    coef: 0.003
+    weights: {default: 0.0, gyro: 1.0, leg_vel: 1.0, wheel_vel: 1.0}

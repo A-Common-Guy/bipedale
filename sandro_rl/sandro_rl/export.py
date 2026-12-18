@@ -17,7 +17,7 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from . import checkpoint, interface as interface_mod, sources
+from . import checkpoint, equivariant, interface as interface_mod, sources
 from .interface import PolicyInterface, ray_angles
 from .robot import RobotSpec
 from .sources import JOINTS
@@ -85,6 +85,9 @@ def export(policy_dir: Path) -> Path:
     import onnxruntime as ort
 
     payload, meta = checkpoint.load(policy_dir)
+    # An equivariant actor (train.equivariant_actor) leaves here as the plain MLP that
+    # computes it: one normaliser, layers of twice the width.
+    payload = equivariant.folded_payload(payload, meta)
     cfg = meta["config"]
     activation = cfg["train"]["activation"]
     clip_action = float(cfg["env"]["action"]["clip"])
@@ -160,6 +163,12 @@ def export(policy_dir: Path) -> Path:
                             "height_rate_m_s": i.h_rate,
                             **({"roll_rate_rad_s": i.roll_rate, "leg_height_limits_m": [i.leg_h_lo, i.leg_h_hi],
                                 "track_width_m": i.track_width} if i.has_roll else {})},
+        # The edge reflex the policy trained with (reflex.py): the controller adds its pulse to
+        # the roll (split) command before shaping it. RlPolicyController does not have it yet.
+        **({"reflex": {**{k: v for k, v in i.reflex.items() if k != "probability"}, "wheel_radius_m": i.wheel_radius,
+                       "law": "reflex.step every policy step from the frame's wheel speeds (rad/s), "
+                              "gyro y (rad/s) and the forward reference of the step before"}}
+           if i.reflex is not None else {}),
         "fingerprint": meta["fingerprint"]["sha256"],
     }, indent=1))
     print(f"wrote {out} (max |onnx - reference| = {err:.2e})")

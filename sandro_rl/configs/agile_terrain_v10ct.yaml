@@ -1,0 +1,21 @@
+# Experiment: agile_terrain_v10c (the edge reflex) with the reflex's wheel cap: while a pulse
+# runs the wheels' speed targets stop at the forward reference plus 0.4 m/s at the rim. Held
+# by an edge, v10c's tyres spin up to the drives' limit in 40-80 ms; when they grip on the
+# plank the rotors' energy (22 x the MJCF's on the fitted plants) throws the robot on at
+# 1.1 m/s, and that, not the edge, is where its checkpoints differ (falls after the plank
+# without the limiter, met at an angle, below 0.5 m/s). A penalty did not stop the spin
+# (agile_terrain_v10cw.yaml); this takes it out of the policy's hands.
+#
+# Result (docs/DESIGN.md 36): worse where it mattered. Iterations 400 and 600 stay up on the
+# steered course in 11 and 22 runs of 27 at 0.5 m/s and in 9 and 13 at 0.7 m/s (v10c: 27 and
+# 24-27): the slipping tyre is what climbs the edge. Met at an angle they are the best of
+# all runs (21-27 of 27 on either side). Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10ct.yaml --resume policies/agile_terrain_v9s --out runs/agile_v10ct_a
+inherit: agile_terrain_v10c.yaml
+
+env:
+  commands:
+    split:
+      reflex:
+        wheel_cap_m_s: 0.4

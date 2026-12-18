@@ -1,0 +1,14 @@
+# Experiment: agile_terrain_v10l with the gradient penalty as Chen et al. (2024) have
+# it, on every observation channel alike (the gravity vector, the leg angles, the last
+# action and the command as well as the rates). Against the raw observation the
+# gravity vector carries two thirds of v7's and v9's gradient (its z has a deviation
+# of 0.015), so the weight is a tenth of v10l's for a term of the same size.
+#
+# Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v10lu.yaml --resume policies/agile_terrain_v7 --out runs/agile_v10lu_a
+inherit: agile_terrain_v9.yaml
+
+train:
+  lipschitz:
+    coef: 0.0003
