@@ -4302,3 +4302,253 @@ blocks are all that changed in it. Neither has run on the robot.
   choose a policy.
 - Not run: the yaw chirp on the fitted plant (`sim_ringing.py`, section
   29's "standing: yaw 5-15 Hz" row), videos of the two policies.
+
+## 34. A strictly equivariant actor: `configs/agile_terrain_v10e.yaml` (2026-12-18, not deployed)
+
+Sections 34 to 36 are three training strategies tried one at a time on the
+model of section 32, each as an option that is off in `base.yaml`. None is
+deployed and none has run on the robot; the checkpoints named are in the
+git-ignored `runs/`.
+
+Every agile policy creeps in yaw with the stick centred (section 33), and the
+mirror loss of section 4 only asks for the symmetry: the exported v6, v7 and
+v9 differ from their own mirror image by 0.12 to 0.13 RMS of an action of
+0.65. `train.equivariant_actor` (`equivariant.py`; Su et al. 2024, arXiv
+2403.17320) makes it hold by construction: the mean is
+`½(f(n(o)) + M f(M n(o)))` with the normaliser's statistics made those of the
+data and its mirror image, the log-std is averaged over mirrored joints, and
+the mirror loss is not computed. The critic is left as it is: the model is
+not mirror-symmetric (section 32) and the critic is not deployed.
+`export.py` folds the actor into a plain MLP of twice the width (512, 512,
+256), so `export_ros.py` and `RlPolicyController` read it as any other; the
+exported graph is equivariant to 2e-6 and policies trained without the flag
+export byte for byte as before (`tests/test_equivariant.py`).
+
+Run "a": v9's recipe (run j of section 33) with the flag, from
+`agile_terrain_v7`, two seeds, 600 iterations each, 16 min. The resumed
+network is v7 made symmetric, which is not v7 (0.063 RMS apart) and drives
+like it. "v9 folded" is v9's own checkpoint in the symmetric form, untrained.
+
+| | v6 | v9 | v10e, run a it. 600 | v9 folded |
+|---|---|---|---|---|
+| Standing pitch, rad | +0.025 | +0.009 | +0.014 | +0.008 |
+| Pitch RMS, fitted, rad | 0.012-0.015 | 0.011-0.014 | 0.011-0.015 | 0.012-0.014 |
+| Yaw error, rad/s | 0.033-0.041 | 0.022-0.028 | 0.017-0.023 | 0.017-0.024 |
+| Yaw creep straight, fitted, rad/s; off the line after 3.5 m | +0.017; 0.55 m | +0.006; 0.23 m | 0.000; 0.01 m | 0.000; 0.01 m |
+| Straight on the MJCF: heading turned in 8 s, rad | 0.53 | 1.16 | 0.02 | 0.38 |
+| Mirrored turns driving, left minus right, rad/s | +0.029 | +0.025 | -0.004 | +0.002 |
+| Forward speed in the driving turn, left / right, m/s | 0.47 / 0.43 | 0.43 / 0.40 | 0.46 / 0.43 | 0.44 / 0.39 |
+| Gate, no filter: yaw tables; whole loop | 0.22 / 0.25; none | 0.20 / 0.22; none | 0.17 / 0.22; none | 0.19 / 0.25; none |
+| Behind the 3 Hz filter: yaw table, whole loop | 0.20, 0.36 | 0.12, none | 0.34, 0.34 at 27.9 Hz | 0.24, 0.31 |
+| Shove falls of 18, limiter 19.5 rad/s | 3 | 0 | 0 | 0 |
+| Limiter 17.5 rad/s, full stick | 17 | 3 | 18 | 2 |
+| Cruise at full stick, m/s | 0.85 | 0.78 | 0.84 | 0.78 |
+| `--compare` of 12; standard of 48 | 12; 48 | 12; 48 | 12; 48 | 12; 48 |
+| Course steered, limiter 19.5: upright (over the plank) | 0 (1) | 1 (2) | 0 (0) | 0 (2) |
+| Course steered, limiter off | 19 (27) | 25 (27) | 14 (27) | 20 (26) |
+
+- **The creep is gone on the fitted plant**, and `scripts/turn_symmetry.py`
+  (new), which lays a left turn over the right turn of the mirrored run,
+  finds no difference driving (v6, v9: 0.03 rad/s).
+- **v9 folded without any training has the same** on the fitted plant, with
+  v9's pitch, cruise and shoves. On the stock MJCF it still turns 0.38 rad
+  in 8 s; the trained checkpoint 0.02.
+- **What is left is the model's**: forward speed in a turn 0.46 to the left
+  and 0.43 to the right under a policy that cannot tell the sides apart.
+  Where in the model that sits was not looked for.
+- **The shoves are not helped.** Four of eight checkpoints have no shove
+  fall, as with v9; the falls go with the cruise, as in section 33.
+- **Not faster to train** as a fine-tune: reward per step and return equal
+  run j's in every 50-iteration window. From scratch, where the paper
+  measures its gain, was not tried.
+- **Costs.** Behind the 3 Hz wheel filter the yaw table is 0.24 to 0.34 with
+  a phase crossing at 3.7 to 4 Hz: do not add the filter to these (section
+  35's term repairs it). Steered course without the limiter 14 to 21 of 27
+  (v9 25). The network is twice as wide: 72 µs against 42 µs on the desktop;
+  not timed on the Pi.
+- Kept: `runs/agile_v10e_a_ck600`, the only one of eight checkpoints with
+  both yaw tables at v6's or under and no shove fall. Its cruise is 0.84
+  m/s, so at 17.5 rad/s it falls as v6 does.
+
+Open: an invariant critic, a third seed, the flag with the 0.85 m/s cap of
+run m, the C++ core on a folded `.bin` (the format is the same and
+`read_actor` is tested on it).
+
+## 35. A Lipschitz-constrained actor: `configs/agile_terrain_v10l.yaml` (2026-12-18, not deployed)
+
+Chen et al. (2024, arXiv 2410.11825) penalise E ||grad_o log pi(a|o)||^2 in
+the PPO loss and report that it replaces smoothness rewards and low-pass
+filters. `train.lipschitz` (`lipschitz.py`) is that term on the action mean:
+coef x E sum_j w_j (d(z . mean)/d o_j)^2, z the rollout's own action noise in
+deviations, which is the paper's term times sigma^2, so the weight does not
+move with the action noise. The gradient is against the raw observation, all
+four stacked frames, with a weight per observation component. One
+vector-Jacobian product per sample: 92-94k env steps/s against 94-97k
+without it. `tests/test_lipschitz.py`: the value against finite differences
+and the Jacobian, and the update to the bit with the option off.
+
+Where v9's gradient sits (sum of squares over actions, its own rollouts):
+raw, gravity 68 of 101, command 18, gyro 6.2, leg velocity 3.4, wheel
+velocity 0.7. The runs therefore weight the rate channels only (gyro, leg
+and wheel velocities); `agile_terrain_v10lu.yaml` is the paper's uniform
+term at the same initial size.
+
+All from `agile_terrain_v7` with v9's recipe, 600 iterations, checkpoints
+300-600 (`screen_checkpoints.sh`, `scripts/buzz_runs.py` (new), the shoves
+at 17.5 rad/s):
+
+| run | what | yaw tables, no filter | shove falls at 19.5 | at 17.5 (cruise) | |
+|---|---|---|---|---|---|
+| a | rates, 0.001 | 0.15-0.19 / 0.21-0.24 | 0 in four | 18, 1, 4, 0 (0.75-0.83) | |
+| b | **rates, 0.003** | 0.08-0.14 / 0.10-0.16 | 0 in four | 18, 18, 18, 14 (0.78-0.81) | |
+| c | rates, 0.01 | 0.10-0.12 / 0.09-0.15 | 0 in four | 18 in four (0.80-0.89) | yaw error 0.033-0.043, speed error 0.107-0.119 on the fitted plant |
+| b, seed 1 | | 0.11-0.13 / 0.13-0.17 | 0 in four | 18 in four (0.80-0.86) | |
+| n | `v10ln`: b without `train.loop_margin` | 0.42-0.79 / 0.36-0.60 | 0 in four | 18 in four | whole loop 0.38-0.60 at 8-13 Hz |
+| r | `v10lr`: b without `action_rate`, `action_accel` | 0.11-0.14 / 0.13-0.17 | 0 in four | 18 in four (0.77-0.84) | |
+| u | `v10lu`: uniform, 0.0003 | 0.13-0.19 / 0.16-0.22 | 0 in four | 18, 18, 11, 18 | 1.8-3.1 Nm at 50 Hz with the slow SPI IMU in three |
+| e | `v10le`: b with `equivariant_actor` | 0.11-0.16 / 0.13-0.20 | 0 in four | 18, 15, 18, 18 | behind 3 Hz 0.10-0.21, no crossing |
+
+No run has a crossing of the whole loop except n. Run b's iteration 400 and
+run e's against v9, the rows of section 33:
+
+| | v6 | v9 | b it. 400 | e it. 400 |
+|---|---|---|---|---|
+| Standing pitch, rad | +0.025 | +0.009 | +0.018 | +0.014 |
+| Pitch RMS, fitted, rad | 0.012-0.015 | 0.011-0.014 | 0.015-0.017 | 0.017-0.019 |
+| Yaw error, rad/s | 0.033-0.041 | 0.022-0.028 | 0.028-0.029 | 0.026-0.032 |
+| Yaw creep, rad/s; off the line | +0.017; 0.55 m | +0.006; 0.23 m | -0.013; 0.32 m | -0.001; 0.03 m |
+| Gate, no filter: yaw tables | 0.22 / 0.25 | 0.20 / 0.22 | 0.08 / 0.11 | 0.13 / 0.17 |
+| Behind 3 Hz: yaw table, whole loop | 0.20, 0.36 | 0.12, none | 0.10, none | 0.15, none |
+| Shove falls of 18 at 19.5; at 17.5 full stick; at 0.8 of it | 3; 17; 1 | 0; 3; 0 | 0; 18; 0 | 0; 15; 0 |
+| Cruise at full stick, m/s | 0.85 | 0.78 | 0.81 | 0.78 |
+| `--compare` of 12; standard of 48 | 12; 48 | 12; 48 | 12; 48 | 12; 48 |
+| Course steered, limiter 19.5 | 0 (1) | 1 (2) | 0 (0) | 3 (4) |
+| Course steered, limiter off | 19 (27) | 25 (27) | 25 (27) | 15 (25) |
+| Worst wheel torque RMS, slow SPI IMU, MJCF, Nm | 10.7 | 10.1 | 0.6 | 0.6 |
+| Wheel effort RMS, MJCF, nominal / slow SPI, Nm; peak | 0.44 / 2.43; 28 / 50 Hz | 0.48 / 2.22; 28 / 50 Hz | 0.30 / 0.30; none | 0.31 / 0.31; none |
+| Wheel effort RMS, fitted, Nm; 5-15 Hz share | 0.13-0.15; 0.26 | 0.14-0.17; 0.30 | 0.13-0.16; 0.22-0.26 | 0.17-0.20; 0.28 |
+
+- **The chatter on the stock MJCF is gone**, at every weight. On the fitted
+  plant the effort is v9's and the 5-15 Hz share 0.19-0.27 against 0.30:
+  that band was not where v9's effort was. Under 35-80 ms of wheel lag
+  nothing changes.
+- **No shove fall under the limiter as modelled** in the 16 checkpoints of
+  a, b, c and b's second seed (v9's recipe: 4 of 8). With the limit at 17.5
+  rad/s the weight costs: at 0.003 every checkpoint falls in 14 to 18 runs,
+  at v9's cruise too (v9's own checkpoints: 2-3 at 0.78-0.79 m/s, 16-18 at
+  0.82-0.85); at 0.001 it follows the cruise as v9 does.
+- **It does not replace the loop margin.** Run n has the rate-channel gain
+  of run b (gyro 0.8 against v9's 6.2) and stands at 0.42-0.79 on the yaw
+  tables with crossings at 8-13 Hz, while its simulated wheel effort is as
+  quiet as b's: the gate is about the loop's phase on the measured plant,
+  which a norm does not see.
+- **It does replace the action-rate and curvature rewards** as far as a
+  fine-tune shows (run r); not tried from scratch.
+- **The rate channels are the place**: the uniform term at the same size
+  spends itself on the gravity vector (68 to 2.4) and the command (18 to
+  5.4), halves the gyro's gain only, and leaves chatter with the slow SPI
+  IMU.
+- **With the equivariant actor** (section 34) the loop behind the 3 Hz
+  filter has no crossing, and the creep stays gone; it costs pitch RMS and
+  the course without the limiter.
+
+Kept: `runs/agile_v10l_b_ck400`; `runs/agile_v10l_a_ck600` (screening and
+buzz rows only) if the limiter is tighter than modelled. The spectral-norm
+variant (Shin et al., arXiv 2504.08246) was not run. Not on the robot:
+whether tables of 0.08 / 0.11 without the wheel filter are quieter there
+than v9 behind it is the next test.
+
+## 36. `agile_terrain_v10c`: an edge reflex, after CTBC (2026-12-18, not deployed)
+
+Section 33 left the 2.5 cm plank to the operator: met square under the wheel
+speed limiter no policy with its wheels side by side crosses it, and
+`agile_terrain_v9s` does when 6 to 8 cm of split are held on the stick
+before the edge. This section lets the robot ask for the split itself, after
+CTBC (Li et al. 2025, arXiv 2509.02986, read from a summary of the arXiv
+HTML): there a wheel's horizontal contact force over three frames triggers a
+feed-forward leg lift that is added to the actions and annealed away, with
+the lift's rewards paid only in contact.
+
+**The reflex** (`sandro_rl/reflex.py`, `commands.split.reflex`). The robot
+measures no contact. What the observation shows of tyres held by an edge:
+their rim speed, r (mean wheel speed + gyro y), runs 0.35 m/s ahead of the
+forward reference while the body pitches on at 0.5 rad/s or more, two policy
+steps in a row. Then 8 cm of split go onto the roll channel, shaped as the
+stick is, until 0.8 s after the signature was last seen; 0.2 s of rest
+follow. Under 0.35 m/s of reference there is no reflex. The side is drawn
+per pulse in training and fixed in the evaluator: it is what tells a
+mirror-symmetric policy which leg to lead with. Training applies the same
+function to the delayed, noisy sensors; `evaluate.PolicyController` is the
+reference for the controller, which does not have it (`SANDRO_REFLEX`, JSON
+or `off`, overrides it for any run script). `tests/test_reflex.py`.
+
+**Without training** (`SANDRO_REFLEX='{"split_m": 0.08}'` on
+`agile_terrain_v9s`): 18 of 27 upright on the steered course at 0.5 m/s
+under the limiter, 17 with both tyres over the plank, where the stick
+centred gives 0.
+
+**Trained** (`configs/agile_terrain_v10c.yaml`, `agile_terrain_v10cs.yaml`
+with 24 planks, three quarters of them square; from `agile_terrain_v9s`, 600
+iterations). Steered course (`course_runs.py --hold 2`), limiter 19.5 rad/s
+unless said, upright of 27 (both tyres over the 2.5 cm plank):
+
+| | v6 | v9 | v9s, 8 cm held | v9s + reflex, untrained | `runs/agile_v10cs_b_ck600` |
+|---|---|---|---|---|---|
+| 0.3 m/s | 5 (2) | 16 (2) | 24 (1) | 21 (0) | 23 (0) |
+| 0.4 / 0.6 m/s | | | | | 21 (18) / 27 (27) |
+| 0.5 m/s | 0 (1) | 1 (2) | 27 (25) | 18 (17) | 27 (26) |
+| 0.7 m/s | 0 (2) | 0 (0) | 13 (27) | 27 (27) | 27 (27) |
+| 0.85 / 1.0 m/s | | | | | 10 (20) / 12 (16) |
+| limiter off | 19 (27) | 25 (27) | 26 (25) | 9 (17) | 26 (27) |
+| behind the 3 Hz filter | 0 (4) | 0 (4) | 21 (20) | 19 (22) | 27 (27) |
+| oblique 0.1 rad left / right | 12 (13) / 10 (11) | 23 (24) / 8 (10) | 14 / 17 (stick centred) | 11 (25) / 9 (26) | 24 (20) / 25 (11) |
+| steps course (over the 6 cm plank) | 3 (0) | 0 (0) | 22 (0) | 11 (4) | 11 (0) |
+| reflex taken away, 0.5 m/s | | | | | 0 (0) |
+| the other axle leading | | | | | 27 (27) |
+
+On the flat floor the kept checkpoint is v9s (standing pitch -0.011 rad,
+stagger 0, 0.092 m held, yaw tables 0.14 / 0.18 with no crossing, no shove
+fall at 19.5 or 17.5 rad/s, cruise 0.75 m/s, 12 of 12 and 48 of 48) but for
+two rows: its creep is -0.036 rad/s (0.66 m off the line after 3.4 m), which
+other checkpoints of the same runs do not have (-0.004 to +0.038), and
+behind the 3 Hz filter the whole loop crosses at 25.5 Hz with 0.36.
+
+- At 0.3 m/s it stops in front of the plank and stays up; at full stick the
+  reference is 1.0 m/s, the limiter's rim speed 1.31, and the signature
+  cannot be seen.
+- The steps course is not better.
+- False pulses: none standing, turning, in the standard and manners runs, or
+  at full stick; one at the shove from behind in 12 of 18 runs at 0.5 m/s
+  and 8 of 18 at 0.7 m/s, no fall. The evaluator's sensor noise is nominal;
+  the robot's may move this.
+
+**What it is not: a recipe.** Of 17 checkpoints of seven runs, 9 stay up in
+27 of 27 at 0.5 m/s; at 0.7 m/s, without the limiter and at an angle they
+range from 0 to 27. The tyres are over the plank in nearly all of them; the
+fall comes after it. Held by the edge the tyres reach the limiter in 40 to
+80 ms, the slipping tyre climbs, and when it grips on top the rotors (22 x
+the MJCF's on the fitted plants) throw the robot on at 1.1 m/s (read from
+the traces of the falls looked at, not all). A wheel-spin penalty
+(`agile_terrain_v10cw.yaml`, -5 and -40) did not slow the spin; a cap on the
+wheel targets while a pulse runs (`agile_terrain_v10ct.yaml`) made the
+square crossing worse (11 to 22) and the oblique one the best of all runs
+(21 to 27); slow steps from a good checkpoint (`agile_terrain_v10cq.yaml`)
+made it worse (22, 14).
+
+**For the robot** (nothing built): `reflex.step` in `RlPolicyController`
+before the roll command is shaped (four floats of state), its numbers from
+`policy.json` through `export_ros.py`, a side, `oscillation_hold_s` 0.5, and
+the handover check's "roll under 0.02" kept in mind. The controller's roll
+clip holds the pulse to 6.1 cm at the 0.17 m the robot stands at when
+engaged. Section 33's measurement still comes first: if the drives do not
+limit their speed in MIT mode, `agile_terrain_v9` crosses as it is.
+
+Kept: `runs/agile_v10cs_b_ck600`; second, `runs/agile_v10c_b_ck400` (creep
++0.038 rad/s; run it with
+`SANDRO_REFLEX='{"split_m":0.08,"min_speed_m_s":0.35}'`).
+
+**Open:** the estimator-head variant (the pulse hidden from the actor) was
+not run, on the argument that a mirror-symmetric actor cannot choose a side
+at a square edge; the equivariant actor of section 34 against the creep and
+the term of section 35 with the reflex; a trigger that works at full stick;
+the 3 to 6 cm steps.
