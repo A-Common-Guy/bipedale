@@ -377,7 +377,8 @@ cmd_reset() {
 # it on 127.0.0.1:8554 (sandro_gui/camera.py). Runs inside a sudo-capable script.
 CAMERA_INSTALL="systemctl --user stop sandro-camera-test 2>/dev/null || true  # a stand-in started by hand holds the port
     command -v rpicam-vid >/dev/null || sudo apt-get install -y rpicam-apps-lite
-    sed \"s/@USER@/\$USER/\" ~/$DIR/docker/sandro-camera.service | sudo tee /etc/systemd/system/sandro-camera.service >/dev/null
+    sed \"s/@USER@/\$USER/\" ~/$DIR/docker/sandro-camera.service > /tmp/sandro-camera.service
+    sudo install -m 644 /tmp/sandro-camera.service /etc/systemd/system/sandro-camera.service
     sudo systemctl daemon-reload
     sudo systemctl enable sandro-camera.service
     sudo systemctl restart sandro-camera.service"
@@ -519,7 +520,8 @@ cmd_who() {
     install)
       who_sync
       wifi_sudo "systemctl --user stop sandro-camera-test $WHO_UNIT 2>/dev/null || true
-        sed -e \"s/@USER@/\$USER/g\" -e 's/@DIR@/$DIR/g' ~/$DIR/who/$WHO_UNIT.service | sudo tee /etc/systemd/system/$WHO_UNIT.service >/dev/null
+        sed -e \"s/@USER@/\$USER/g\" -e 's/@DIR@/$DIR/g' ~/$DIR/who/$WHO_UNIT.service > /tmp/$WHO_UNIT.service
+        sudo install -m 644 /tmp/$WHO_UNIT.service /etc/systemd/system/$WHO_UNIT.service  # not piped into sudo: its stdin may be the password
         sudo systemctl daemon-reload
         sudo systemctl disable --now sandro-camera.service 2>/dev/null || true
         sudo systemctl enable $WHO_UNIT.service
@@ -562,7 +564,7 @@ cmd_setup() {
     $CAMERA_INSTALL
     changed=0
     for line in ${cfg[*]@Q}; do
-      grep -qxF \"\$line\" /boot/firmware/config.txt || { echo \"\$line\" | sudo tee -a /boot/firmware/config.txt >/dev/null; changed=1; }
+      grep -qxF \"\$line\" /boot/firmware/config.txt || { sudo sh -c \"echo '\$line' >> /boot/firmware/config.txt\"; changed=1; }
     done
     [ \$changed = 1 ] && echo 'config.txt updated: REBOOT the Pi once (sudo reboot).' || true
     sudo docker build -t $IMAGE ~/$DIR/docker
