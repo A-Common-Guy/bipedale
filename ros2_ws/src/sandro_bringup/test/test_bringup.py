@@ -262,7 +262,18 @@ def test_real_robot_overrides_only_touch_known_parameters():
     assert tasks["height"]["max_m"] <= 0.19
     for name in ("rl_flat_level", "rl_agile_terrain", "rl_stand_up", "rl_flat_level_fast",
                  "rl_flat_level_sysid", "rl_flat_level_fast_sysid", "rl_agile_terrain_v3", "rl_agile_terrain_v5", "rl_agile_terrain_v6", "rl_agile_step", "rl_agile_step_v2", "rl_stand_up_v2", "rl_stand_up_v4", "rl_fun_split", "rl_fun_fast", "rl_fun_one_leg", "rl_fun_one_leg_long", "rl_fun_show", "rl_fun_stride", "rl_fun_bow", "rl_fun_hop_high", "rl_fun_one_leg_v4", "rl_agile_terrain_v7", "rl_agile_terrain_v8", "rl_agile_terrain_v9", "rl_agile_terrain_v9s"):
-        check(overrides[name]["ros__parameters"], shipped[name]["ros__parameters"], f"{name}.")
+        # The quantised-inference test is the controller's own parameter group (off by
+        # default), which the generated rl_policies.yaml does not list.
+        reference = {**shipped[name]["ros__parameters"],
+                     "quantization": {"weight_bits": 0, "per_row": False, "activation_bits": 0,
+                                      "activation_ranges": [0.0]}}
+        check(overrides[name]["ros__parameters"], reference, f"{name}.")
+        quantization = overrides[name]["ros__parameters"].get("quantization")
+        if quantization:
+            # Committed switched off: a quantised policy on the robot is a deliberate, local edit.
+            assert quantization["weight_bits"] == 0 and quantization["activation_bits"] == 0, name
+            layers = 4
+            assert len(quantization["activation_ranges"]) == 2 * layers, name
         # One physical IMU mounting for every controller.
         assert (overrides[name]["ros__parameters"]["observation"]["imu_offset_rad"]
                 == tasks["roll"]["imu_offset_rad"])

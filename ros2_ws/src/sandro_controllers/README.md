@@ -52,6 +52,26 @@ The core (`whole_body_core.*`, `whole_body_model.*`, `lqr.*`) is ROS-free and
 tested against a planar plant in `test/test_whole_body.cpp`. It depends on
 Eigen. See `sandro_bringup/docs/WHOLE_BODY_CONTROLLER.md`.
 
+## Quantised inference test
+
+`RlPolicyController` can run its policy as an integer network would (the
+microcontroller's, `firmware/README.md`), to try on the robot what
+`sandro_rl/scripts/quantization_study.py` measures in simulation. Read at
+configure, off by default:
+
+| Parameter                        | Meaning                                                       |
+|----------------------------------|---------------------------------------------------------------|
+| `quantization.weight_bits`       | weights rounded to 2..16 bits; 0 as exported                  |
+| `quantization.per_row`           | one weight scale per output row instead of per layer          |
+| `quantization.activation_bits`   | every layer's input rounded to 2..16 bits, saturating; 0 float |
+| `quantization.activation_ranges` | low and high of each layer's input, eight values              |
+
+`sandro_bringup/config/sandro_real_overrides.yaml` has the block, with the
+ranges, for `rl_flat_level`, `rl_agile_terrain_v8` and `rl_agile_step_v2`: set
+the bits there, launch again with the robot overrides, and the controller logs
+`QUANTISED POLICY` when it loads. The arithmetic stays float32 on the grids,
+which agrees with the study's emulation to 2e-7 (5e-5 at 16 bits).
+
 ## Commissioning controller
 
 `sandro_controllers/TimedEffortController` accepts a
