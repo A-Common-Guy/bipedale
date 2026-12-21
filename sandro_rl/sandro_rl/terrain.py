@@ -1,6 +1,7 @@
 """Terrain added around the generated robot model, never inside it.
 
-`flat` uses scene_ros2.xml as generated. `obstacles` adds planks and hills
+`flat` uses scene_ros2.xml as generated. `field` is field.py's: a height field of
+tiles and a kit of boxes per world. `obstacles` adds planks and hills
 (an up ramp, a plateau and a down ramp), and pillars taller than the robot
 (posts and short walls, to drive around), as mocap bodies through MjSpec at
 load time; the robot, its contacts and the floor are untouched, so the
@@ -42,6 +43,9 @@ def boxes(cfg: dict) -> list[dict]:
     """The obstacle bodies of a terrain config: name, kind, max height, geoms in the body frame."""
     if cfg.get("type", "flat") == "flat":
         return []
+    if cfg["type"] == "field":
+        from . import field
+        return field.kit(cfg)
     rng = np.random.default_rng(SHAPE_SEED)
     out = []
     planks = cfg.get("planks") or {}
@@ -105,7 +109,9 @@ def add_bodies(mj_spec, items, friction, mocap: bool, poses=None):
             # other; MuJoCo Warp does not drop static-static pairs as the CPU does.
             body.add_geom(name=f"{item['name']}_{j}", type=mujoco.mjtGeom.mjGEOM_BOX, size=g["size"],
                           pos=g["pos"], quat=_quat_y(g["euler_y"]), contype=2, conaffinity=1,
-                          friction=[friction, 0.005, 0.0001], rgba=[0.55, 0.45, 0.35, 1.0])
+                          friction=[item.get("friction", friction), item.get("torsional", 0.005), 0.0001],
+                          priority=item.get("priority", 0), condim=item.get("condim", 3),
+                          rgba=item.get("rgba", [0.55, 0.45, 0.35, 1.0]))
         mj_spec.add_exclude(bodyname1="world", bodyname2=item["name"])
 
 
@@ -122,14 +128,30 @@ def build(spec, cfg: dict, leg_boxes: bool = False, leg_hulls: int | None = None
     if leg_hulls is not None and (not leg_boxes or cfg.get("type", "flat") != "flat"):
         raise ValueError("leg_hulls needs leg_boxes and flat terrain")
     kind = cfg.get("type", "flat")
-    if kind not in ("flat", "obstacles"):
+    if kind not in ("flat", "obstacles", "field"):
         raise ValueError(f"unknown terrain type {kind}")
     if kind == "flat" and not leg_boxes:
         return spec.model
     mj_spec = _scene(spec, leg_boxes, leg_hulls)
     if kind == "obstacles":
         add_bodies(mj_spec, boxes(cfg), float(cfg.get("friction", 0.8)), mocap=True)
-    return mj_spec.compile()
+    if kind == "field":
+        from . import field
+        field.add_to_spec(mj_spec, cfg)
+    return single_contacts(mj_spec.compile(), cfg.get("multiccd", True))
+
+
+def single_contacts(m: mujoco.MjModel, multiccd: bool = False) -> mujoco.MjModel:
+    """`terrain.multiccd: false`: MuJoCo's multi-contact CCD off in this model.
+
+    MuJoCo 3.16 has it on by default, and with it a tyre cylinder against the top edge of a
+    box gets a horizontal contact normal, on the CPU and in MuJoCo Warp alike: the edge is a
+    wall to the tyre until the axle is over it. Without it the normal points from the edge
+    at the axle, as the geometry has it (tests/test_field.py, docs/DESIGN.md 37). Height
+    fields are not affected: their contacts are single ones per prism either way."""
+    if not multiccd:
+        m.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_MULTICCD)
+    return m
 
 
 def static_course(spec, items, poses, friction=0.8, leg_boxes: bool = False) -> mujoco.MjModel:
