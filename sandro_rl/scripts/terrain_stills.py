@@ -54,10 +54,13 @@ def patches(ax, m, d, to_course=None):
             continue
         hx, hy = m.geom_size[g][:2]
         corners = np.array([[hx, hy], [-hx, hy], [-hx, -hy], [hx, -hy], [hx, hy]])
+        if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_ELLIPSOID:      # a patch's dome: its rim
+            turn = np.linspace(0.0, 2.0 * np.pi, 49)
+            corners = hx * np.c_[np.cos(turn), np.sin(turn)]
         world = d.geom_xpos[g][:2] + corners @ d.geom_xmat[g].reshape(3, 3)[:2, :2].T
         xy = world if to_course is None else to_course(world)
         ax.plot(xy[:, 0], xy[:, 1], color="tab:blue", lw=1.2)
-        ax.text(*xy[:4].mean(axis=0), f"mu {m.geom_friction[g][0]:g}", color="tab:blue", fontsize=7, ha="center")
+        ax.text(*xy[:-1].mean(axis=0), f"mu {m.geom_friction[g][0]:g}", color="tab:blue", fontsize=7, ha="center")
 
 
 def main():

@@ -193,13 +193,13 @@ def test_the_kit_comes_out_by_type_and_rises_with_the_level(world):
             for seed in range(6):
                 pos, _ = f.layout(jax.random.key(seed), tile)
                 pos = np.asarray(pos)
-                up = pos[:, 2] > 0.0
+                up = pos[:, 2] > 0.5 * terrain.PARK_Z            # a patch's dome is out at z = 0
                 tops.append(pos[up, 2].max() if up.any() else 0.0)
                 kinds = {names[k].rstrip("0123456789") for k in np.nonzero(up)[0]}
                 assert np.all(pos[~up, 2] == terrain.PARK_Z)
                 assert np.all(np.abs(pos[up, :2] - np.asarray(tile["origin"])) < 3.0), f"{kind}: a box off its tile"
                 expected = {"curbs": {"step"}, "stairs": {"step"}, "gaps": {"slab"}, "debris": {"debris"},
-                            "friction": {"patch"}, "mixed": {"step", "debris", "patch"}}.get(kind, set())
+                            "friction": {"patch"}, "mixed": {"step", "debris"}}.get(kind, set())
                 assert kinds == expected, f"{kind}: {kinds}"
             out[kind, level] = float(np.mean(tops))
     for kind in ("curbs", "stairs", "debris"):
@@ -253,8 +253,16 @@ def test_a_robot_put_down_on_each_type_rests_on_it(world, kind):
 
 def test_a_patch_sets_the_contacts_friction(world):
     """A tyre of friction 0.8 on ice of 0.1: the contact has 0.1 (priority), where the
-    larger of the two would have left the ice without effect."""
+    larger of the two would have left the ice without effect. A patch is a dome without an
+    edge: 6 mm high in its middle, the ground's height at its rim."""
     spec, m, f = world
+    dome = f.items[f.index["patch"][0]]["geoms"][0]
+    assert dome["type"] == mujoco.mjtGeom.mjGEOM_ELLIPSOID and dome["size"][2] == field.PATCH_TOP_M
+    placed = _Placed(np.array([[0.0, 0.0, 0.0 if k == f.index["patch"][0] else terrain.PARK_Z] for k in range(len(f.items))]),
+                     np.tile([1.0, 0.0, 0.0, 0.0], (len(f.items), 1)))
+    across = np.asarray(f.ground_height(jp.asarray([[0.0, 0.0, 0.0], [0.375, 0.0, 0.0], [0.749, 0.0, 0.0], [0.76, 0.0, 0.0]]), placed))
+    assert across[0] == pytest.approx(0.006) and across[1] == pytest.approx(0.006 * np.sqrt(0.75), rel=1e-4)
+    assert 0.0 < across[2] < 0.0004 and across[3] == 0.0
     row = f.fs["types"].index("friction")
     tile = f.state(jax.random.key(0), {"row": jp.int32(row), "level": jp.int32(f.levels - 1)})
     pos, quat = (np.asarray(x).copy() for x in f.layout(jax.random.key(0), tile))
@@ -262,7 +270,7 @@ def test_a_patch_sets_the_contacts_friction(world):
     mus = f.fs["params"]["friction"]["mu"]
     for k, mu in zip(patches, mus):
         pos[:, 2] = terrain.PARK_Z
-        pos[k] = [*np.asarray(tile["origin"]), field.PATCH_TOP_M]
+        pos[k] = [*np.asarray(tile["origin"]), 0.0]
         qpos = spec.stand_qpos.copy()
         qpos[:2] += np.asarray(tile["origin"])
         qpos[2] += field.PATCH_TOP_M

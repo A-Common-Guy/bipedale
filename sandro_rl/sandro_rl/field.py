@@ -10,9 +10,11 @@ Two mechanisms, because they collide differently (docs/DESIGN.md, the terrain fi
   with it prism by prism under the tyre's bounding box, so the cell size is the cost; an
   edge in it is a ramp one cell long, which is why the sharp types are not in it.
 - **A kit of boxes per world**, mocap bodies as terrain.py's planks: the sharp types
-  (curbs, stairs, gaps between deck slabs, debris, friction patches). The kit is the same
-  in every world; the tile's type and level decide at every reset which boxes come out of
-  the floor, where and how high. A box has vertical faces at any height.
+  (curbs, stairs, gaps between deck slabs, debris). The kit is the same in every world;
+  the tile's type and level decide at every reset which boxes come out of the floor, where
+  and how high. A box has vertical faces at any height. The kit's friction patches are
+  not boxes but domes, flat ellipsoids 6 mm high in the middle that meet the ground at
+  their rim without an edge: an edge of ice is an obstacle of its own (DESIGN.md 37).
 
 The floor plane does not collide in a field: the height field is the ground, at z = 0 where
 it is flat.
@@ -45,8 +47,10 @@ HFIELD_NAME = "terrain_field"
 BASE_M = 0.5                 # the height field's thickness below its lowest point
 PATCH_TORSION_M = 0.07 / 0.8  # a patch's torsional friction per unit of its sliding friction: the
                              # tyres' 0.07 m at their 0.8, so the scrub falls with the grip
-PATCH_TOP_M = 0.005          # a friction patch lies on the floor like a mat (a tyre landing
-                             # from 2 cm goes 4 mm into the ground: thinner, it would reach through)
+PATCH_TOP_M = 0.006          # a friction patch's height in its middle, over the ground (a tyre
+                             # landing from 2 cm goes 4 mm into the ground: lower, it would reach
+                             # through); within 8 % of its rim it is under 2.4 mm and the ground
+                             # under it takes part again
 N_STEPS, N_SLABS, N_DEBRIS = 4, 5, 8
 STEP_HALF_M = [1.6, 1.3, 1.0, 0.7]      # nested squares: a 0.3 m tread
 SLAB_HALF_M = [0.25, 1.2]
@@ -68,7 +72,7 @@ DEFAULTS = {
         "gaps": {"width_m": [0.01, 0.07], "deck_m": 0.015},
         "debris": {"height_m": [0.004, 0.03], "depth_m": [0.04, 0.2], "width_m": [0.04, 0.3]},
         "friction": {"mu": [1.5, 0.35, 0.2, 0.1], "size_m": 1.5},
-        "mixed": {"scale": 0.6},
+        "mixed": {"scale": 0.6},          # rough ground and one hump at this share, debris and a curb
     },
 }
 
@@ -228,9 +232,9 @@ def _box(name, kind, half_x, half_y, top, **extra):
 
 
 def kit(cfg: dict) -> list[dict]:
-    """The boxes every world of a field has (terrain.add_bodies items): stair squares (also
-    the curbs' platforms), deck slabs, debris, friction patches. Only what the field's types
-    use is built."""
+    """The bodies every world of a field has (terrain.add_bodies items): stair squares (also
+    the curbs' platforms), deck slabs, debris, and the friction patches' domes. Only what
+    the field's types use is built."""
     fs = settings(cfg)
     p, kinds = fs["params"], set(fs["types"])
     out = []
@@ -245,9 +249,11 @@ def kit(cfg: dict) -> list[dict]:
         out += [_box(f"debris{k}", "debris", 0.5 * depth, 0.5 * width, float(q["height_m"][1]))
                 for k, (depth, width) in enumerate(zip(terrain._spread(rng, q["depth_m"], N_DEBRIS),
                                                        terrain._spread(rng, q["width_m"], N_DEBRIS)))]
-    if kinds & {"friction", "mixed"}:
+    if "friction" in kinds:
         q = p["friction"]
-        out += [_box(f"patch{k}", "patch", 0.5 * q["size_m"], 0.5 * q["size_m"], PATCH_TOP_M, **patch(float(mu)))
+        size = [0.5 * q["size_m"], 0.5 * q["size_m"], PATCH_TOP_M]
+        out += [{"name": f"{OBSTACLE_PREFIX}patch{k}", "kind": "patch", "top": PATCH_TOP_M, **patch(float(mu)),
+                 "geoms": [{"pos": [0.0, 0.0, 0.0], "euler_y": 0.0, "size": size, "type": mujoco.mjtGeom.mjGEOM_ELLIPSOID}]}
                 for k, mu in enumerate(q["mu"])]
     return out
 
@@ -285,6 +291,9 @@ class Field(terrain.Terrain):
         self.level_range = (int(level[0]), int(level[1]))
         self.index = {kind: np.array([k for k, it in enumerate(self.items) if it["kind"] == kind], dtype=int)
                       for kind in ("step", "slab", "debris", "patch")}
+        # The patches' domes are not boxes: their own term in ground_height.
+        self.is_box = jp.asarray(np.array([self.kinds[int(k)] != "patch" for k in np.asarray(self.geom_owner)], dtype=bool))
+        self.domes = np.array([g for g, k in enumerate(np.asarray(self.geom_owner)) if self.kinds[int(k)] == "patch"], dtype=int)
         # How far from the field's centre a robot may get: half a border from its edge.
         self.bound = jp.asarray(self.grid.half - 0.5 * self.fs["border_m"], dtype=jp.float32)
 
@@ -364,16 +373,16 @@ class Field(terrain.Terrain):
         if len(patches):
             # Patches around the start, the grippy one and the mildest ice first; more and
             # icier with the level, and at the higher levels the iciest one out may lie
-            # under the start. Mixed: one patch of ice.
+            # under the start. A dome's centre is on the ground.
             m = len(patches)
             count = jp.minimum(2 + (d >= 0.3) + (d >= 0.7), m)
             around = bearing + jp.arange(m) * (2 * math.pi / m) + u(k[13], -0.3, 0.3, (m,))
             place = polar(u(k[14], 1.3, 1.9, (m,)), around)
             start = (u(k[15], 0.0, 1.0) < 0.4 * d) & (jp.arange(m) == count - 1)
             place = jp.where(start[:, None], 0.0, place)
-            out = jp.where(mixed, jp.arange(m) == min(2, m - 1), (jp.arange(m) < count) & is_("friction"))
+            out = (jp.arange(m) < count) & is_("friction")
             xy = xy.at[patches].set(place)
-            z = z.at[patches].set(jp.where(out, PATCH_TOP_M, PARK_Z))
+            z = z.at[patches].set(jp.where(out, 0.0, PARK_Z))
             yaw = yaw.at[patches].set(around)
 
         pos = jp.concatenate([origin[None] + xy, z[:, None]], -1)
@@ -398,7 +407,14 @@ class Field(terrain.Terrain):
             rel = jp.stack([dx, dy, z - centre[:, 2]], -1)
             local = jp.einsum("gji,gj->gi", rot, rel)
             inside = (jp.abs(local[:, 0]) <= self.geom_size[:, 0]) & (jp.abs(local[:, 1]) <= self.geom_size[:, 1])
-            return jp.maximum(jp.max(jp.where(inside, z, -jp.inf)), floor)
+            top = jp.maximum(jp.max(jp.where(inside & self.is_box, z, -jp.inf)), floor)
+            if len(self.domes):
+                # A patch lies level and turns about z only: its top is the ellipsoid's.
+                g = jp.asarray(self.domes)
+                share = (dx[g] ** 2 + dy[g] ** 2) / self.geom_size[g, 0] ** 2
+                dome = centre[g, 2] + self.geom_size[g, 2] * jp.sqrt(jp.clip(1.0 - share, 0.0, 1.0))
+                top = jp.maximum(top, jp.max(jp.where(share < 1.0, dome, -jp.inf)))
+            return top
 
         return jax.vmap(one)(points, ground)
 
@@ -491,12 +507,6 @@ def _course_humps(x, y):
                ((1.2, 0.01, 0.4), (2.4, 0.02, 0.35), (3.6, 0.03, 0.3), (4.8, 0.04, 0.25), (6.0, 0.05, 0.2), (7.2, 0.05, 0.2)))
 
 
-def _course_mixed(x, y):
-    rng = np.random.default_rng(12)
-    inside = np.clip((x - 0.8) / 0.2, 0.0, 1.0) * np.clip((7.8 - x) / 0.2, 0.0, 1.0)
-    return (inside * rough(rng, x, y, 0.006, 0.002, 0.4) + hump(x - 1.5, 0.025, 0.3) + _hill(x, 4.6, 8.0, 0.7, 0.5))
-
-
 def _debris_boxes(seed=5):
     rng = np.random.default_rng(seed)
     out = []
@@ -517,14 +527,31 @@ _MATS = [(1.6, 0.0, 1.0, _WIDE, 0.35), (3.0, 0.0, 1.0, _WIDE, 0.2), (4.4, 0.0, 1
 _MAT_BED_M = 0.06
 
 
-def _course_friction(x, y):
+def _beds(mats, x, y):
     """A bed under each mat, a cell in from its edge so the bed's sides are under the mat."""
     z = np.zeros_like(x)
-    for mx, my, depth, width, _ in _MATS:
+    for mx, my, depth, width, _ in mats:
         inside = ((np.abs(x - mx) < 0.5 * depth - COURSE_CELL_M + 1e-9)
                   & (np.abs(y - my) < 0.5 * width - COURSE_CELL_M + 1e-9))
         z = np.where(inside, -_MAT_BED_M, z)
     return z
+
+
+def _course_friction(x, y):
+    return _beds(_MATS, x, y)
+
+
+_MIXED_MAT = (3.7, 0.0, 0.9, _WIDE, 0.2)
+
+
+def _course_mixed(x, y):
+    rng = np.random.default_rng(12)
+    inside = np.clip((x - 0.8) / 0.2, 0.0, 1.0) * np.clip((7.8 - x) / 0.2, 0.0, 1.0)
+    z = inside * rough(rng, x, y, 0.006, 0.002, 0.4) + hump(x - 1.5, 0.025, 0.3) + _hill(x, 4.6, 8.0, 0.7, 0.5)
+    # Level for a cell around the ice mat, and its bed under it.
+    mx, my, depth, width, _ = _MIXED_MAT
+    z = np.where((np.abs(x - mx) < 0.5 * depth + COURSE_CELL_M + 1e-9) & (np.abs(y - my) < 0.5 * width + COURSE_CELL_M + 1e-9), 0.0, z)
+    return z + _beds([_MIXED_MAT], x, y)
 
 
 COURSES = {
@@ -559,10 +586,10 @@ COURSES = {
     "friction": {"heights": _course_friction,
                  "boxes": [(mx, my, depth, width, 0.0, 0.0, mu) for mx, my, depth, width, mu in _MATS],
                  "marks": [("mu 0.35", 2.2), ("mu 0.2", 3.6), ("mu 0.1", 5.0), ("left on 0.1", 6.4), ("right on 0.1", 7.7)]},
-    # Rough ground of 6 mm with a 2.5 cm hump, a 2 cm curb, ice of 0.2 on a mat 1.1 cm
-    # thick (over the roughness), an 8 degree hill and debris to 2 cm.
+    # Rough ground of 6 mm with a 2.5 cm hump, a 2 cm curb, ice of 0.2 level with the
+    # ground, an 8 degree hill and debris to 2 cm.
     "mixed": {"heights": _course_mixed,
-              "boxes": [(2.6, 0.0, 0.8, _WIDE, 0.02, 0.0, None), (3.7, 0.0, 0.9, _WIDE, PATCH_TOP_M + 0.006, 0.0, 0.2),
+              "boxes": [(2.6, 0.0, 0.8, _WIDE, 0.02, 0.0, None), (*_MIXED_MAT[:4], 0.0, 0.0, _MIXED_MAT[4]),
                         (6.9, 0.12, 0.1, 0.2, 0.015, 30.0, None), (7.3, -0.15, 0.08, 0.15, 0.02, -20.0, None)],
               "marks": [("hump", 1.8), ("curb", 3.1), ("ice", 4.3), ("hill", 6.6), ("debris", 7.6)]},
 }

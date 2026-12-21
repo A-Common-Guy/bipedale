@@ -107,7 +107,7 @@ def add_bodies(mj_spec, items, friction, mocap: bool, poses=None):
         for j, g in enumerate(item["geoms"]):
             # contype 2 / conaffinity 1: they touch the robot (1/1) but not each
             # other; MuJoCo Warp does not drop static-static pairs as the CPU does.
-            body.add_geom(name=f"{item['name']}_{j}", type=mujoco.mjtGeom.mjGEOM_BOX, size=g["size"],
+            body.add_geom(name=f"{item['name']}_{j}", type=g.get("type", mujoco.mjtGeom.mjGEOM_BOX), size=g["size"],
                           pos=g["pos"], quat=_quat_y(g["euler_y"]), contype=2, conaffinity=1,
                           friction=[item.get("friction", friction), item.get("torsional", 0.005), 0.0001],
                           priority=item.get("priority", 0), condim=item.get("condim", 3),
