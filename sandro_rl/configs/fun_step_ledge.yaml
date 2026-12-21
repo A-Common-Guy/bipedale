@@ -1,0 +1,87 @@
+# The stepping gait at ledges (docs/DESIGN.md 38, stage B): fun_step on planks and curbs of
+# rising height, most of them square to the line from the start. A blind robot cannot know a
+# ledge is there, so the step input is the operator's (commands.gait.at_edges): held with a
+# lift of the ledge's height plus 3 cm while the ground rises within 8 cm of a tyre's front
+# and the robot drives at it, and for 2 s after.
+#
+# What gets a wheel onto a ledge is the legs' fore-aft reach, not the stance wheel: on one
+# tyre its traction turns the robot about a point near the other tyre (1/m - d^2/I_yaw is
+# 0.01 of 1/m) and with both tyres against a face it cannot roll on at all. So while the
+# input is held the controller also strides with the clock (stride_m, gait.stride): the
+# split channel, which the lineage follows since fun_stride, asks the swinging wheel 8 cm
+# ahead of the stance one as it lands. Runs a to c without it (the lift alone; then the
+# operator's input; then a pay for the swinging tyre's reach) lifted the wheels at the face
+# for 800, 270 and 760 iterations and placed none; the flat-floor policy with the stride
+# added in the evaluator got both tyres onto a 3 cm ledge in 15 runs of 18 untrained.
+# Run d (this file as it is, 600 iterations) did not improve on that: trained at ledges the
+# policy waits in front of them (both tyres on a 3 cm ledge in 7 runs of 18, none on 4 cm).
+# Not a recipe; kept as the record. The box edges of this simulation push a tyre back
+# horizontally (MuJoCo's default multi-contact CCD), which is what it learnt to avoid.
+#
+# While it is held a tyre carrying weight on the higher ground is paid (gait_up). The lift
+# input keeps stage A's scale (lift_scale_m); landings and lifts beyond the one asked cost
+# here (stage A's last checkpoints land with 5 weights on a tyre and lift 6 cm for 3).
+#
+#     XLA_PYTHON_CLIENT_MEM_FRACTION=0.35 uv run python -m sandro_rl.train configs/fun_step_ledge.yaml \
+#         --resume runs/fun_step_ledge_c_ck500 --out runs/fun_step_ledge_d
+#     uv run python scripts/step_runs.py --ledge 'runs/fun_step_ledge_d:rate=0,operator={}'
+inherit: fun_step.yaml
+
+env:
+  commands:
+    gait:
+      lift_m: [0.015, 0.10]
+      lift_scale_m: 0.05
+      probability: 0.3            # of the commands step on the flat floor; ledges add theirs
+      at_edges:
+        lookahead_m: [0.01, 0.08]
+        min_rise_m: 0.015
+        max_rise_m: 0.09
+        margin_m: 0.03
+        hold_s: 2.0
+        speed_m_s: 0.4
+        rate_hz: [1.5, 2.5]
+        stride_m: 0.08
+        stride_lead: 0.1
+        relax: {track_yaw: 0.5}
+  constraints:
+    leg_speed: {limit_rad_s: 18.0, slack: 1.5}    # the drives' speed limit (19.5 rad/s), as fun_hop_high
+  rewards:
+    gait_impact_free: 2.0         # weights on a tyre a landing may reach for nothing
+    weights:
+      gait_impact: -20.0
+      gait_overshoot: -2000.0
+      gait_up: 6.0                # per second and tyre on the ledge while the step input is held
+      gait_reach: 3.0             # the swinging tyre ahead of the stance one, or over the ledge's top
+    gait_reach_m: 0.08
+  terrain:
+    planks:
+      count: 16
+      depth_m: [0.25, 0.6]
+      width_m: [0.8, 1.4]
+      height_m: [0.02, 0.05]
+      radius_m: [0.4, 2.2]
+      square: {fraction: 0.75, jitter_rad: 0.15}
+    hills:                        # curbs: near-vertical faces
+      count: 4
+      slope_deg: [60.0, 85.0]
+      plateau_m: [0.3, 0.8]
+      width_m: [0.8, 1.6]
+      height_m: [0.02, 0.05]
+      radius_m: [0.4, 3.0]
+
+curriculum:
+  stages:
+    - iteration: 400
+      set:
+        env.terrain.planks.height_m: [0.03, 0.07]
+        env.terrain.hills.height_m: [0.03, 0.07]
+    - iteration: 800
+      set:
+        env.terrain.planks.height_m: [0.04, 0.085]
+        env.terrain.hills.height_m: [0.04, 0.085]
+
+train:
+  iterations: 1200
+  learning_rate: 1.0e-4
+  resume_log_std: -1.8

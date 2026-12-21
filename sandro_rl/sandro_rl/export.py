@@ -113,6 +113,7 @@ def export(policy_dir: Path) -> Path:
     i = PolicyInterface(cfg, spec)
     frame = [("gravity", 3), ("gyro", 3)] + ([("accel", 3)] if i.accelerometer else []) + [
         ("leg_pos", 4), ("leg_vel", 4), ("wheel_vel", 2), ("last_action", 6), ("command", 4 if i.has_roll else 3)] + ([("jump", 2)] if i.has_jump else [])
+    frame += [("gait", 4)] if i.has_gait else []
     frame += ([("goal", 3)] if i.has_goal else []) + ([("rays", i.n_rays)] if i.n_rays else [])
     frame += [("profile", i.n_profile)] if i.n_profile else []
     if sum(n for _, n in frame) * i.history != payload["actor_norm"]["mean"].size:
@@ -169,6 +170,14 @@ def export(policy_dir: Path) -> Path:
                        "law": "reflex.step every policy step from the frame's wheel speeds (rad/s), "
                               "gyro y (rad/s) and the forward reference of the step before"}}
            if i.reflex is not None else {}),
+        # The gait clock the policy trained with (gait.py). RlPolicyController does not have it.
+        **({"gait": {"rate_hz": list(i.gait["rate_hz"]), "lift_m": list(i.gait["lift_m"]),
+                     "lift_scale_m": i.gait["lift_scale_m"], "swing_fraction": i.gait["swing_fraction"],
+                     "observation": "gait.observation: [sin, cos of the phase, rate / rate_hz[1], lift / lift_scale_m], "
+                                    "zeros while the rate is 0; the phase advances by 2 pi rate dt per policy step "
+                                    "(gait.advance) and rests at 0; the right wheel swings about a quarter of the "
+                                    "cycle, the left about three quarters"}}
+           if i.has_gait else {}),
         "fingerprint": meta["fingerprint"]["sha256"],
     }, indent=1))
     print(f"wrote {out} (max |onnx - reference| = {err:.2e})")

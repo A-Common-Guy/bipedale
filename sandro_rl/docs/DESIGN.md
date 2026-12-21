@@ -4719,3 +4719,211 @@ timed on the Pi.
   crossing of every checkpoint looked at; a reflex that also holds the wheel targets
   (`agile_terrain_v10ct.yaml`) was the best met at an angle in section 36 and has not been
   tried with the equivariant actor.
+
+## 38. A stepping gait: `configs/fun_step_v2.yaml` (2026-12-21, not deployed)
+
+The owner's question: three drives per leg are not enough to walk, but with the wheels, is
+there a stepping gait? In simulation there is: a waddle from tyre to tyre with each wheel
+really off the floor in turn, the stance wheel balancing the pitch by rolling. It gets the
+robot onto nothing that rolling does not reach. Every ledge number in this section is with
+the simulation's default box-edge contacts (MuJoCo's multi-contact CCD, under which a tyre on
+a box's top edge is pushed back horizontally); they should be measured again with single
+contacts. The flat-floor results do not depend on that. Nothing here is deployed or has run
+on the robot; `RlPolicyController` has no gait clock.
+
+### What a step can be on this robot
+
+From the model at the stand keyframe (4.92 kg, centre of mass 0.207 m up, tyres 0.133 m
+either side of it):
+
+- With one tyre off the floor the body rolls towards it at 15.2 rad/s2 (roll inertia about
+  the other tyre's contact 0.42 kg m2). The weight is over one tyre only at 0.57 rad of roll
+  (section 23). So single support is ballistic: a push-off of 1.15 rad/s carries a 0.15 s
+  swing with 0.04 rad of roll, a 0.3 s swing needs 2.3 rad/s and 0.17 rad.
+- On one tyre the stance wheel's traction cannot carry the other wheel forward. A force F at
+  the stance tyre accelerates the far tyre's position by F (1/m - d2/I_yaw) = F (0.203 -
+  0.196): the robot turns about a point next to the far tyre. What moves a swinging wheel
+  fore and aft is the legs' own reach (the split), or speed built on two wheels beforehand.
+
+### The task
+
+`commands.gait` (`gait.py`), after Siekmann et al. 2021 (arXiv 2011.01387). The operator's
+step input is a rate (cycles per second, one swing of each wheel per cycle; 0: rolling) and a
+lift. The actor gets four more inputs, sin and cos of the clock's phase, the rate and the
+lift, all zero while rolling; the mirror sends the phase half a cycle on. The right tyre's
+swing window is 0.3 of the cycle about its first quarter, the left one's about its third.
+The reward pays a tyre in its swing window for its clearance up to the lift asked while it
+carries under 1 N, charges the weight it carries there, and charges a tyre carrying under
+5 N in its stance window. One tyre is always in its stance window, so a hop on both costs
+and a shuffle earns nothing. The tyres' normal forces come from a touch sensor each, in the
+model only with the option, and go to the critic only. While stepping the roll terms weigh a
+tenth, the wheel-lift constraint is off and the height asked is the stance leg's.
+`fun_step_v2` adds a cost on a landing's peak force beyond 2 weights (over the physics
+steps) and a stiffer one on lifts beyond the one asked.
+
+Parent: `agile_terrain_v9s`, which is symmetric, on the model of section 32, trained with the
+limiter, and follows the split channel. A resumed checkpoint is widened as for the terrain
+profile: the new inputs start at zero weight and normalise to zero while rolling.
+
+### The runs
+
+| run | config, from | iterations | what came of it |
+|---|---|---|---|
+| `fun_step_a` | `fun_step.yaml`, from `agile_terrain_v9s` | 2000, 53 min | no single support for 500 iterations (the swinging tyre's share of the weight fell from 0.5 to 0.2), then 4 % of the stepping time at 565, 40 % at 800. Iteration 800 rocks with legs of equal length (2.9 cm, touchdown 0.54 m/s, 112 N); iteration 2000 also shortens the swinging leg by 4 cm (5.6-6.1 cm for 3 asked, 1.3 m/s, 235 N, 4.9 weights) and falls at a shove in 3 runs of 18 rolling at full stick |
+| `fun_step_v2_a` | `fun_step_v2.yaml`, from `fun_step_a` at 2000 | 800, 22 min | **kept** (iteration 800): the landing and overshoot costs, v9s's last curriculum stage and its slow steps |
+| `fun_step_lock_a` | `fun_step_lock.yaml`, from `fun_step_a` at 2000 | 600, 16 min, stopped | the wheels held at zero speed while stepping; below |
+| `fun_step_ledge_a` to `_d` | `fun_step_ledge.yaml` in four forms | 800, 270, 760, 600 | ledges; below |
+
+161 minutes of GPU in all, 6144 worlds, 92-97k steps/s.
+
+### `runs/fun_step_v2_a_ck800` on a flat floor
+
+`scripts/step_runs.py` (new): the MJCF and the fitted plant, three latency profiles, three
+seeds; the step input held for 6 s standing, at 0.3 and 0.5 m/s, turning at 1 rad/s, and for
+8 s standing with shoves of 12 N fore and aft and 6 N from each side (0.1 s each). Contact is
+read from the simulation's contact forces every control cycle (`evaluate.STEP_LOG`). 2 Hz and
+3 cm asked:
+
+| | standing | 0.3 m/s | 0.5 m/s | turning | shoved |
+|---|---|---|---|---|---|
+| Falls of 18 | 0 | 0 | 0 | 0 | 0 |
+| On one tyre / both / none, % of the time | 70 / 19 / 0 | 70 / 18 / 0 | 71 / 18 / 0 | 69 / 19 / 0 | 68 / 19 / 2 |
+| Another part of the robot on the floor | never | never | never | never | never |
+| Swing windows with no single support at all | 0 % | 0 % | 0 % | 0 % | 0 % |
+| Share of a swing window in single support, median | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Lift reached / asked, median | 1.50 | 1.47 | 1.47 | 1.45 | 1.48 |
+| Forward per cycle, cm | +0.1 | +11.3 | +17.3 | 0.0 | +0.6 |
+| Sideways in the phase, worst run, m | 0.03 | 0.28 | 0.56 | 0.03 | 0.05 |
+| Heading change in the phase, worst run, rad | 0.08 | 0.40 | 0.59 | 6.75 (6 asked) | 0.44 |
+| Roll at most, rad | 0.20 | 0.21 | 0.21 | 0.20 | 0.20 |
+| Leg drives: peak torque, Nm; speed, rad/s | 5.3; 9.7 | 5.5; 10.7 | 5.4; 10.6 | 5.2; 9.7 | 5.3; 9.7 |
+| Wheel drives: peak speed, rad/s (limiter 19.5) | 8.7 | 13.3 | 12.8 | 15.8 | 19.7 |
+| Largest force on a tyre, N (weights) | 102 (2.1) | 102 (2.1) | 102 (2.1) | 102 (2.1) | 131 (2.7) |
+| Lowest knee hinge above the floor, mm | 144 | 131 | 132 | 143 | 142 |
+
+Other rates and lifts, standing unless said (0 falls of 18 at every setting, in every phase):
+
+| rate, lift asked | one tyre / both / none, % | swing window in single support | lift reached, cm | roll, rad | tyre force, weights (shoved) | forward per cycle at 0.3 / 0.5 m/s, cm |
+|---|---|---|---|---|---|---|
+| 1 Hz, 3 cm | 69 / 25 / 0 | 0.93 | 6.1 | 0.31 | 2.6 (3.3) | 22.9 / 32.9 |
+| 1.5 Hz, 3 cm | 71 / 19 / 0 | 1.00 | 5.0 | 0.28 | 2.3 (2.3) | 15.4 / 23.2 |
+| 2 Hz, 1.5 cm | 67 / 21 / 0 | 1.00 | 3.9 | 0.19 | 2.2 (2.4) | 11.1 / 17.2 |
+| 2 Hz, 3 cm | 70 / 19 / 0 | 1.00 | 4.5 | 0.20 | 2.1 (2.7) | 11.3 / 17.3 |
+| 2 Hz, 5 cm | 73 / 16 / 0 | 1.00 | 5.1 | 0.20 | 2.1 (2.5) | 11.6 / 17.5 |
+| 2.5 Hz, 3 cm | 68 / 18 / 0 | 1.00 | 4.1 | 0.13 | 1.9 (2.8) | 8.9 / 13.9 |
+| 3 Hz, 3 cm | 66 / 18 / 0 | 0.93 | 3.9 | 0.08 | 2.4 (2.4) | 7.4 / 11.2 |
+
+- **A waddle.** One run on the fitted plant at 2 Hz: each tyre off the floor for 0.17-0.18 s
+  per cycle, 4.4 cm up, the body rolling -0.09 to +0.11 rad, the swinging leg 2 cm shorter
+  than the other, touchdown at 0.55 m/s with 62 N. At 1 Hz it is a rock of +-0.30 rad with
+  the tyres 6 cm up for 0.35 s each and the legs at equal length; at 3 Hz +-0.05 rad, 0.11 s,
+  the swinging leg 3 cm shorter, touchdown 0.8 m/s.
+- **Not a hop, a shuffle or a prop.** Both tyres unloaded 0-2 % of the time (at the shoves);
+  no swing window without single support; no part but the tyres on the floor, and with the
+  CAD outline colliding (`SANDRO_OUTLINE=1`) every number is the same.
+- **The lift asked is followed poorly**: 3.9, 4.5 and 5.1 cm for 1.5, 3 and 5 asked.
+- **It drives slower than asked** while stepping, 0.23 m/s for 0.3 and 0.35 for 0.5, and
+  with nobody steering it leaves the line: up to 0.6 rad of heading and 0.56 m sideways in
+  6 s at 0.5 m/s.
+- **Rolling (rate 0)** it is v9s: standard scenarios 48 of 48 (largest tilt 0.20 rad), no
+  shove fall of 18 at full stick under the limiter (cruise 0.73 m/s, v9s 0.74), yaw tables
+  0.10 / 0.13 with no crossing of the whole loop without the wheel filter (0.33 at 26 Hz
+  behind 3 Hz), lowest height held 0.091 m. Its creep on the fitted plant is -0.025 rad/s
+  (v9s +0.017).
+
+### Ledges (default contacts)
+
+Single ledges with an 85 degree face, 1 m of top, met square with an operator holding the
+heading (`step_runs.py --ledge`). Runs of 18 with both tyres on top:
+
+| at 0.5 m/s | 3 cm | 4 cm | 5 cm | 6 cm | 7 cm | 8 cm |
+|---|---|---|---|---|---|---|
+| `agile_terrain_v9s`, stick centred | 18 | 18 | 0 | 0 | 0 | 0 |
+| `agile_terrain_v9s`, 8 cm of split held | 18 | 6 | 0 | 0 | 0 | 0 |
+| `runs/agile_v11_a_ck300` (the reflex) | 18 | 15 | 2 | 2 | 0 | 0 |
+| `fun_step_v2_a_ck800`, the operator's step input and the stride | 17 | 13 | 2 | 2 | 0 | 0 |
+| the same, standing at the end | 18 | 17 | 6 | 2 | 7 | 6 |
+| `fun_step_v2_a_ck800`, the step input from the edge reflex's trigger, and the stride | 17 | 16 | 8 | 0 | 0 | 0 |
+| `fun_step_a_ck2000` (never at a ledge), the operator's step input and the stride | 18 | 16 | 7 | 1 | 0 | 0 |
+| `fun_step_ledge_d_ck600` (trained at ledges, with the stride), at 0.3 m/s | 7 | 0 | 0 | 0 | 0 | 0 |
+
+At 0.4 m/s: v9s centred 18, 9, 0, 0; v9s with split 9, 6, 2, 0; the reflex 18, 0, 0, 0;
+`fun_step_v2_a_ck800` with the stride 18, 12, 2, 0; none at 7 or 8 cm. The steps course
+(`step_runs.py --steps`, of 18, both tyres over the 3, 4, 5 and 6 cm planks):
+`fun_step_v2_a_ck800` with the stride 15, 10, 6, 1 (standing at the end in 6); v9s with
+split 18, 9, 2, 0 (14); the reflex 17, 11, 5, 0 (9). "Standing at the end" is no fall, within
+0.5 rad of upright and on the tyres alone for the last second; a robot leaning on a ledge is
+under the evaluator's fall angle.
+
+- **The stepping alone places no tyre on a ledge.** The operator's input
+  (`commands.gait.at_edges`, `SANDRO_STEP_OPERATOR`: the step input held with a lift of the
+  rise plus 3 cm while the ground rises within 8 cm of a tyre's front, and for 2 s after)
+  makes the wheels lift higher than the ledge at its face, and they come down where they
+  were: with both tyres at the face the stance wheel cannot roll on, and on one tyre its
+  traction turns the robot instead of carrying the other wheel (above).
+- **The stride is what places one.** `gait.stride`: the split channel asks the swinging
+  wheel 8 cm ahead of the stance one as it lands, a tenth of a cycle ahead of the clock. The
+  lineage has followed that channel since `fun_stride`, so it works untrained: the flat-floor
+  policy got both tyres onto a 3 cm ledge in 15 runs of 18 the first time it was tried.
+- **Training at ledges made it worse.** Four forms of `fun_step_ledge.yaml`: the lift alone
+  (a), the operator's input and a pay for a tyre on the ledge (b), a pay for the swinging
+  tyre's reach (c), the stride in training (d). Each ended waiting in front of the face.
+- **Against rolling it is no gain at 3 and 4 cm and a small one at 5 cm**, paid for with
+  falls. One run of 18 stands past the 6 cm plank of the steps course.
+- The leg links collide with a ledge neither in training nor in the evaluator; the lowest
+  knee hinge goes below the ground under it in the falls at 5 cm and more.
+
+To measure again with single contacts (after `terrain-proper` is merged), heights 3 to 8 cm:
+
+    python scripts/step_runs.py --ledge --speed 0.5 'runs/fun_step_v2_a_ck800:rate=0,operator={},stride=0.08;0.1' 'runs/fun_step_a_ck2000:rate=0,operator={},stride=0.08;0.1'
+    python scripts/step_runs.py --ledge --speed 0.3 'runs/fun_step_ledge_d_ck600:rate=0,operator={}'
+    python scripts/step_runs.py --ledge --speed 0.5 policies/agile_terrain_v9s:split=0.08 runs/agile_v11_a_ck300 policies/agile_terrain_v9s
+    python scripts/step_runs.py --steps --speed 0.5 'runs/fun_step_v2_a_ck800:rate=0,operator={},stride=0.08;0.1'
+
+### With the wheels held: is there a walk
+
+`commands.gait.wheel_lock_kd` (`SANDRO_WHEEL_LOCK` in the evaluator): while the step input
+is held both wheels are commanded to zero speed with 5 Nm s/rad instead of the policy's
+wheel actions, so the tyres are round feet.
+
+- The stepping policies fall at once with it: 18 of 18, in the first stepping phase.
+- `fun_step_lock_a` (600 iterations with it, stopped there) stands and steps on locked
+  wheels on the fitted plant and falls in 9 of the 18 runs of the flat-floor table; in a
+  separate measurement of 12 runs the fitted plant's 6 all stood and 3 of the stock
+  plant's 6 fell.
+- Asked for 0.3 m/s on the fitted plant it travels 0.22-0.36 m in 10 s while turning
+  2 rad: a pivoting waddle. With the stride added (8 cm, untrained for it) it travels
+  0.40-0.42 m in 10 s, 2 cm per cycle, and holds its heading within 0.1 rad; the loaded wheel
+  joints turn the equivalent of 1.7 cm in that time and the loaded tyres slide 0.6 cm, so
+  the rest is the legs', the tyres rolling with their links. That is a walk of 4 cm/s.
+- On the stock plant with the stride 2 of 3 runs fall and the third goes backwards.
+
+### What the robot would have to survive
+
+- Landings: 0.5-0.8 m/s at the tyre and 2.1 weights (102 N) on one tyre at 2 Hz, 2.9 at 1 Hz,
+  3.3 at a shove. `fun_step_a`'s last checkpoint, before the landing cost, hit at 1.3 m/s
+  with 4.9 weights.
+- Leg drives at 5-6 Nm of their 9 and 10-13 rad/s of their 19.5; wheel drives at the limiter
+  (19.7 rad/s) when shoved while stepping.
+- A roll of +-0.10 rad at 2 Hz for as long as the input is held (+-0.30 rad at 1 Hz), each
+  landing on the tyre's edge side. `deploy.safety.oscillation_hold_s` is 9.5 s in the config,
+  which takes the oscillation watchdog out for the gait; what the gait reads in its band was
+  not measured.
+- At a ledge's face the simulation's tyre forces are 700 to 2700 N for one physics step: the
+  rigid contact's, not a measurement.
+
+### Assumptions and open issues
+
+- Box-edge contacts are the default ones; the ledge tables stand or fall with them.
+- The cylinder tyre's edge contact at 0.1-0.3 rad of roll is MuJoCo's, as in section 23.
+- Shoves while stepping were 12 N fore and aft and 6 N sideways; harder ones were not tried.
+- The yaw drift while stepping (up to 0.1 rad/s with nobody steering) was not worked on.
+- The lift input is nearly ignored between 1.5 and 5 cm.
+- `fun_step_lock_a` is 600 iterations; the stride was never in its training.
+- The configs of ledge runs a to c are in their run folders' `meta.json` only;
+  `fun_step_ledge.yaml` is run d's.
+- For the robot nothing is built: the clock, the step input, the stride and the operator's
+  trigger would all be new in `RlPolicyController`.
+- GPU training is not bit-repeatable (section 6); the evaluator's recordings of
+  `agile_terrain_v9s`, `fun_one_leg_v4`, `fun_hop_high` and `runs/agile_v11_a_ck300` are
+  byte for byte those of the code before this section.

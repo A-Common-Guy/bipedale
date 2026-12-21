@@ -116,17 +116,38 @@ def _scene(spec, leg_boxes: bool, leg_hulls: int | None = None) -> mujoco.MjSpec
     return mujoco.MjSpec.from_file(str(spec.scene))
 
 
-def build(spec, cfg: dict, leg_boxes: bool = False, leg_hulls: int | None = None) -> mujoco.MjModel:
+TOUCH_SUFFIX = "_touch"
+
+
+def add_tyre_touch(mj_spec, spec) -> None:
+    """A touch sensor per tyre (right, left; named <tyre geom>_touch): the normal force of
+    everything the wheel body touches, for the gait clock's contact schedule (commands.gait).
+    The sensors come after the model's own, so those keep their addresses."""
+    for g in spec.tyre_geoms:
+        name = spec.model.geom(int(g)).name
+        body = mj_spec.body(spec.model.body(int(spec.model.geom_bodyid[g])).name)
+        body.add_site(name=name + TOUCH_SUFFIX, type=mujoco.mjtGeom.mjGEOM_SPHERE,
+                      size=[1.5 * float(spec.model.geom_size[g][0]), 0.0, 0.0], pos=mj_spec.geom(name).pos,
+                      rgba=[0.0, 0.0, 0.0, 0.0])
+        mj_spec.add_sensor(name=name + TOUCH_SUFFIX, type=mujoco.mjtSensor.mjSENS_TOUCH,
+                           objtype=mujoco.mjtObj.mjOBJ_SITE, objname=name + TOUCH_SUFFIX)
+
+
+def build(spec, cfg: dict, leg_boxes: bool = False, leg_hulls: int | None = None,
+          tyre_touch: bool = False) -> mujoco.MjModel:
     """`leg_boxes`: collide the leg links too (collision.py); `leg_hulls`: with them, the links'
-    and the torso parts' hulls of that many vertices on the floor (0: whole), flat terrain only."""
+    and the torso parts' hulls of that many vertices on the floor (0: whole), flat terrain only.
+    `tyre_touch`: a touch sensor per tyre (add_tyre_touch)."""
     if leg_hulls is not None and (not leg_boxes or cfg.get("type", "flat") != "flat"):
         raise ValueError("leg_hulls needs leg_boxes and flat terrain")
     kind = cfg.get("type", "flat")
     if kind not in ("flat", "obstacles"):
         raise ValueError(f"unknown terrain type {kind}")
-    if kind == "flat" and not leg_boxes:
+    if kind == "flat" and not leg_boxes and not tyre_touch:
         return spec.model
     mj_spec = _scene(spec, leg_boxes, leg_hulls)
+    if tyre_touch:
+        add_tyre_touch(mj_spec, spec)
     if kind == "obstacles":
         add_bodies(mj_spec, boxes(cfg), float(cfg.get("friction", 0.8)), mocap=True)
     return mj_spec.compile()

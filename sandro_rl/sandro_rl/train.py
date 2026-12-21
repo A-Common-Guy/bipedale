@@ -116,9 +116,9 @@ def plot_curves(log_path: Path, out: Path) -> None:
 
 
 def widen_for_profile(payload, env):
-    """A checkpoint trained without the terrain profile, for an environment with it: the new
-    inputs get zero weights (the policy starts as the blind one) and the normalisation of
-    env.profile_statistics."""
+    """A checkpoint trained without the terrain profile (or without the gait clock,
+    commands.gait), for an environment with it: the new inputs get zero weights (the policy
+    starts as the one resumed) and the normalisation of env.profile_statistics."""
     keeps = dict(zip(("actor", "critic"), env.blind_indices()))
     stats = dict(zip(("actor", "critic"), env.profile_statistics()))
     sizes = {"actor": env.actor_obs_size, "critic": env.critic_obs_size}
@@ -130,7 +130,7 @@ def widen_for_profile(payload, env):
             continue
         if old != len(keep):
             raise ValueError(f"{net}: the checkpoint has {old} inputs, the environment {sizes[net]} "
-                             f"({len(keep)} without the terrain profile)")
+                             f"({len(keep)} without the terrain profile and the gait clock)")
         mean, var = (x.copy() for x in stats[net])
         mean[keep], var[keep] = np.asarray(norm["mean"]), np.asarray(norm["var"])
         payload[f"{net}_norm"] = {**norm, "mean": mean, "var": var}
@@ -140,7 +140,7 @@ def widen_for_profile(payload, env):
         wide[keep] = kernel
         layers["Dense_0"] = {**layers["Dense_0"], "kernel": wide}
         payload["params"][net] = {**payload["params"][net], "params": layers}
-        print(f"{net}: {sizes[net] - old} new inputs (terrain profile) start at zero weight")
+        print(f"{net}: {sizes[net] - old} new inputs (terrain profile, gait clock) start at zero weight")
     return payload
 
 

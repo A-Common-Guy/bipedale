@@ -39,7 +39,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 
-from . import checkpoint, interface, kinematics, reflex, sources, torque_envelope
+from . import checkpoint, gait, interface, kinematics, reflex, sources, torque_envelope
 from .interface import PolicyInterface, quat_to_mat
 from .robot import RobotSpec, rotation_x
 from .sources import JOINTS
@@ -390,6 +390,31 @@ def floor_contact(m, d, tyres) -> int:
     return bits
 
 
+def ground_forces(m, d, tyres) -> np.ndarray:
+    """Normal force (N) of the static world (floor, course) on [the right tyre, the left tyre,
+    every other part of the robot], from the contacts. `tyres`: the two tyre geom ids in m."""
+    out = np.zeros(3)
+    wrench = np.zeros(6)
+    for i in range(d.ncon):
+        c = d.contact[i]
+        static1 = m.body_weldid[m.geom_bodyid[c.geom1]] == 0
+        static2 = m.body_weldid[m.geom_bodyid[c.geom2]] == 0
+        if static1 == static2:
+            continue
+        mujoco.mj_contactForce(m, d, i, wrench)
+        part = int(c.geom2 if static1 else c.geom1)
+        out[0 if part == tyres[0] else 1 if part == tyres[1] else 2] += wrench[0]
+    return out
+
+
+# A list here collects one dict per control cycle (300 Hz) of a run: time, the gait clock, the
+# ground's force on each tyre and on any other part (at the cycle and its peak since the last
+# one, over the physics steps), each wheel's clearance above the ground under its axle, the
+# lowest knee hinge above the ground under it, pose, the drives' peak torques and speeds
+# (scripts/step_runs.py).
+STEP_LOG: list | None = None
+
+
 class LinkFloor:
     """How close the leg links come to a flat floor: the lowest vertex of the collision
     meshes of every body under the torso except the wheels (collision.leg_bodies), in the
@@ -635,6 +660,18 @@ class PolicyController:
         # by an edge, from the measured wheel speeds and pitch rate. reflex_fired counts pulses.
         self.reflex = iface.reflex
         self.reflex_state, self.reflex_fired = reflex.initial(), 0
+        # The gait clock (gait.py): its phase, and the rate and lift last commanded.
+        self.gait_phase, self.gait_rate, self.gait_lift = 0.0, 0.0, 0.0
+        # While stepping, both wheels are held at zero speed with this much damping (Nm s/rad)
+        # instead of the policy's wheel actions (gait.py, wheel_lock_kd).
+        self.wheel_lock_kd = iface.gait["wheel_lock_kd"] if iface.has_gait else 0.0
+        # Evaluation only (SANDRO_STEP_REFLEX): the edge reflex's trigger (reflex.py) holds the
+        # step input instead of an operator, {"rate_hz", "lift_m"} plus the reflex's own numbers.
+        self.step_reflex = None
+        # The stride (gait.stride): a split asked for with the clock, on the roll channel of a
+        # split-commanded policy. (m, lead in cycles); (0, 0): none. Policies trained with it
+        # (commands.gait.at_edges.stride_m) get it where the step input is the ledge operator's.
+        self.stride = (0.0, 0.0)
 
     def reset(self, quat, gyro, accel, q, v, height_target):
         heights = self._heights(q)
@@ -653,7 +690,8 @@ class PolicyController:
         return h
 
     def update(self, quat, gyro, accel, q, v, command, period_s):
-        """command: (forward m/s, yaw rad/s, height rate m/s[, roll rad]); the first three as /cmd_vel."""
+        """command: (forward m/s, yaw rad/s, height rate m/s[, roll rad[, jump m[, step rate Hz,
+        step lift m]]]); the first three as /cmd_vel."""
         r = self.iface.body_rotation(quat)
         tilt = math.acos(float(np.clip(r[2, 2], -1.0, 1.0)))
         # A flip (simulation only) is upside down by design: no cutoff until it has landed.
@@ -673,6 +711,26 @@ class PolicyController:
             yaw_rate = 0.0 if i.has_goal else np.clip(command[1], -i.yaw_max, i.yaw_max)
             target = np.array([np.clip(command[0], -i.v_max, i.v_max), yaw_rate,
                                self.height_command, command[3] if len(command) > 3 else 0.0])
+            clock = None
+            if i.has_gait:
+                # The operator's step input: a rate (0: rolling) and a lift, both clipped to
+                # what the policy trained with; the clock runs while the rate is asked.
+                rate = command[5] if len(command) > 5 else 0.0
+                lift = command[6] if len(command) > 6 else 0.0
+                if self.step_reflex is not None:
+                    was = self.reflex_state[1] > 0.0
+                    self.reflex_state, _ = reflex.step(
+                        self.reflex_state, np.asarray(v, float)[i.wheel_idx], float(gyro[1]), float(self.ref[0]),
+                        self.step_reflex["reflex"], i.dt, i.wheel_radius, 1.0)
+                    self.reflex_fired += int(self.reflex_state[1] > 0.0 and not was)
+                    if self.reflex_state[1] > 0.0:
+                        rate, lift = self.step_reflex["rate_hz"], self.step_reflex["lift_m"]
+                self.gait_rate = float(np.clip(rate, *i.gait["rate_hz"])) if rate > 0.0 else 0.0
+                self.gait_lift = float(np.clip(lift, *i.gait["lift_m"]))
+                self.gait_phase = float(gait.advance(self.gait_phase, self.gait_rate, 0.0, i.dt))
+                clock = gait.observation(self.gait_phase, self.gait_rate, self.gait_lift, i.gait)
+            if i.has_gait and self.stride[0] > 0.0:
+                target[3] += float(gait.stride(self.gait_phase, self.gait_rate, self.stride[0], self.stride[1]))
             if self.reflex is not None:
                 # From what the observation frame holds: the wheel speeds, the gyro's pitch
                 # axis and the forward reference of the step before.
@@ -693,7 +751,7 @@ class PolicyController:
                 self.jump_request = request
                 jump = i.jump_observation(self.jump_timer, self.jump_height)
             frame = i.frame(quat, gyro, accel, q, v, self.last_action, self.ref, jump,
-                            goal=self.goal_obs, rays=self.ray_obs, profile=self.profile_obs)
+                            goal=self.goal_obs, rays=self.ray_obs, profile=self.profile_obs, gait=clock)
             self.history = np.concatenate([frame[None], self.history[:-1]], axis=0)
             action = np.clip(self.policy(self.history[:: i.history_stride].reshape(-1)), -i.clip, i.clip)
             self.last_action = action
@@ -713,6 +771,10 @@ class PolicyController:
                 applied[i.wheel_idx] = np.clip(applied[i.wheel_idx], low / i.wheels["scale_rad_s"],
                                                high / i.wheels["scale_rad_s"])
             self.frames = i.frames(applied)
+            if self.wheel_lock_kd > 0.0 and self.gait_rate > 0.0:
+                # As env.step: by the step input the policy was shown for this action.
+                for wheel in i.wheel_idx:
+                    self.frames[:, wheel] = [0.0, 0.0, 0.0, self.wheel_lock_kd, 0.0]
         self.cycle += 1
         return self.frames
 
@@ -758,6 +820,33 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
     controller = PolicyController(iface, OnnxPolicy(policy_dir / "policy.onnx"), fall_angle)
     # The policy's trained filter unless the simulation options set one.
     controller.differential_filter_hz = options.wheel_differential_filter_hz or iface.differential_filter_hz
+    if os.environ.get("SANDRO_WHEEL_LOCK") and iface.has_gait:
+        # SANDRO_WHEEL_LOCK=KD (any run script): while stepping, both wheels are held at zero
+        # speed with KD Nm s/rad instead of the policy's wheel actions.
+        controller.wheel_lock_kd = float(os.environ["SANDRO_WHEEL_LOCK"])
+    if os.environ.get("SANDRO_STEP_STRIDE") and iface.has_gait:
+        # SANDRO_STEP_STRIDE=M[,LEAD] (any run script): while the clock runs, a split of M sin(phase)
+        # is added to the roll channel (gait.stride), LEAD cycles ahead of the clock.
+        values = [float(x) for x in os.environ["SANDRO_STEP_STRIDE"].split(",")]
+        controller.stride = (values[0], values[1] if len(values) > 1 else 0.0)
+    step_operator = None
+    if os.environ.get("SANDRO_STEP_OPERATOR") and iface.has_gait:
+        # SANDRO_STEP_OPERATOR='{}' (any run script): an operator who holds the step input at a
+        # ledge as commands.gait.at_edges does in training (gait.edge_hold on the true ground
+        # ahead of each tyre): the policy's own numbers, the JSON's over them, the rate their middle.
+        step_operator = gait.edge_settings({**{k: v for k, v in (config["env"]["commands"]["gait"].get("at_edges") or {}).items()
+                                               if k != "relax"}, **json.loads(os.environ["SANDRO_STEP_OPERATOR"])})
+        step_operator.update({"timer": -1.0, "lift": 0.0})
+        if step_operator["stride_m"] > 0.0 and controller.stride[0] == 0.0:
+            # The stride the policy trained with at a ledge. (The evaluator's operator presses on
+            # every ledge; the stride then runs whenever the clock does.)
+            controller.stride = (step_operator["stride_m"], step_operator["stride_lead"])
+    if os.environ.get("SANDRO_STEP_REFLEX") and iface.has_gait:
+        # SANDRO_STEP_REFLEX='{"rate_hz": 2, "lift_m": 0.08}' (any run script): the step input
+        # held by the edge reflex's trigger for its hold_s, whatever the scenario asks.
+        value = json.loads(os.environ["SANDRO_STEP_REFLEX"])
+        controller.step_reflex = {"rate_hz": float(value.pop("rate_hz")), "lift_m": float(value.pop("lift_m")),
+                                  "reflex": reflex.settings({"split_m": 0.0, **value})}
 
     from . import terrain
     # SANDRO_OUTLINE=1 (any run script): the robot's CAD outline alone meets a flat floor, the
@@ -810,6 +899,9 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
                                 options.gear_stiffness_nm_rad, options.gear_damping_nm_s_rad)
                 m.dof_armature[dadr[i]] = 0.0
     mujoco.mj_forward(m, d)
+    step_tyres = tyre_ids(spec, m)
+    step_knees = [j for j in range(m.njnt) if "passive" in m.joint(j).name]
+    step_peak = {"force": np.zeros(3), "torque": np.zeros(len(JOINTS)), "speed": np.zeros(len(JOINTS))}
     for i, gear in gears.items():
         gear.reset(d.qpos[qadr[i]], d.qvel[dadr[i]])
     drive_q = lambda i: gears[i].q if i in gears else d.qpos[qadr[i]]
@@ -839,7 +931,8 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
         routine, routine_speed = load_routine(scenario)
         routine_initial_height = float(np.clip(export_ros.initial_height_m(), iface.h_min, iface.h_max))
         routine_recentre, routine_r3 = False, False
-    phases = [[float(x) for x in p.split(",")] + [0.0] * (6 - len(p.split(","))) for p in SCENARIOS[scenario]]
+    # Fields: duration, forward, yaw, height rate, roll, jump, step rate (Hz), step lift (m).
+    phases = [[float(x) for x in p.split(",")] + [0.0] * (8 - len(p.split(","))) for p in SCENARIOS[scenario]]
     pushes = [[float(x) for x in p.split(",")] for p in closed_loop.SCENARIO_PUSHES.get(scenario, [])]
     total_phase_s = sum(p[0] for p in phases)
 
@@ -1007,7 +1100,7 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
             return tau
         return min(max(tau, cap[1] * (-cap[0] - v)), cap[1] * (cap[0] - v))
 
-    def step(push_force, chirp=0.0):
+    def step(push_force, chirp=0.0, push_left=0.0):
         nonlocal last_frame_t
         d.ctrl[:] = staged
         frames = bus.due(d.time)
@@ -1040,7 +1133,19 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
             if n > 1e-6:
                 d.xfrc_applied[torso, 0] = push_force * r[0, 0] / n
                 d.xfrc_applied[torso, 1] = push_force * r[1, 0] / n
+        if push_left != 0.0:
+            # A shove from the side (a scenario push's fourth field): along the heading's left.
+            r = d.xmat[torso].reshape(3, 3)
+            n = math.hypot(r[0, 0], r[1, 0])
+            if n > 1e-6:
+                d.xfrc_applied[torso, 0] += -push_left * r[1, 0] / n
+                d.xfrc_applied[torso, 1] += push_left * r[0, 0] / n
         mujoco.mj_step(m, d)
+        if STEP_LOG is not None:
+            step_peak["force"] = np.maximum(step_peak["force"], ground_forces(m, d, step_tyres))
+            step_peak["torque"] = np.maximum(step_peak["torque"], np.abs(motor_torque))
+            # The drives' own speeds: behind a modelled gear the rotor's, which the limiter sees.
+            step_peak["speed"] = np.maximum(step_peak["speed"], np.abs([drive_v(i) for i in range(len(JOINTS))]))
         if renderer is not None and d.time - last_frame_t >= 1.0 / video_fps - 1e-9:
             last_frame_t = d.time
             renderer.update_scene(d, camera)
@@ -1062,10 +1167,10 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
     last_ns = wake_ns = step_ns()
     activated = False
     recording_start = phase_start = engaged_at = last_diag = last_publish = -1.0
-    published = [0.0] * 6
+    published = [0.0] * 8
     heading_ref = None
     last_hop = -10.0
-    received = [0.0] * 5
+    received = [0.0] * 7
     phase_index = 0
     fall_time = -1.0
     pitch_turn = 0.0
@@ -1074,14 +1179,15 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
     axle_prev, t_prev = None, None
 
     while not finished:
-        push = 0.0
+        push = push_left = 0.0
         if phase_start >= 0:
             t = d.time - phase_start
-            for start, force, duration in pushes:
+            for start, force, duration, *sideways in pushes:
                 if start <= t < start + duration:
                     push += force
+                    push_left += sideways[0] if sideways else 0.0
         step(push, yaw_chirp_nm(options.yaw_chirp_nm, d.time - phase_start - options.yaw_chirp_start_s)
-             if phase_start >= 0 else 0.0)
+             if phase_start >= 0 else 0.0, push_left)
         now_ns = step_ns()
         if now_ns < wake_ns:
             continue
@@ -1122,9 +1228,9 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
                     elapsed -= phases[index][0]
                     index += 1
                 phase_index = index
-                published = list(phases[index]) if index < len(phases) else [0.0] * 6
+                published = list(phases[index]) if index < len(phases) else [0.0] * 8
             else:
-                published = [0.0] * 6
+                published = [0.0] * 8
             if routine is not None and phase_start >= 0:
                 state = routine.sample(now - phase_start - ROUTINE_LEAD_S)
                 r3 = state is not None and "r3" in state["buttons"]
@@ -1133,7 +1239,7 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
                 command, routine_recentre = routine_command(
                     state, routine_speed, iface, controller.height_command, routine_initial_height,
                     routine_recentre and state is not None)
-                published = [published[0], *command]
+                published = [published[0], *command, 0.0, 0.0]
             if heading_hold > 0.0:
                 # An operator steering back to the heading the scenario's yaw
                 # rates integrate to, from the true heading.
@@ -1149,8 +1255,27 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
                 if rise > 0.015:
                     published[5] = float(np.clip(rise + 0.02, 0.02, 0.08))
                     last_hop = now
+            if step_operator is not None:
+                rt = d.site_xmat[imu_site].reshape(3, 3)
+                heading = np.array([rt[0, 0], rt[1, 0], 0.0])
+                heading /= max(np.linalg.norm(heading), 1e-9)
+                hit = np.zeros(1, dtype=np.int32)
+
+                def floor_at(x):
+                    dist = mujoco.mj_ray(m, d, np.array([x[0], x[1], 0.5]), np.array([0.0, 0.0, -1.0]), GROUND_GROUPS, 1, -1, hit)
+                    return 0.5 - dist if dist >= 0 else 0.0
+                o = step_operator
+                rise = max(floor_at(a + (lim.wheel_radius_m + x) * heading) - floor_at(a)
+                           for a in d.xanchor[wheel_joints] for x in np.linspace(*o["lookahead_m"], 3))
+                was = o["timer"] > 0.0
+                seen, timer = gait.edge_hold(o["timer"], rise, controller.ref[0], o, 1.0 / options.command_rate_hz)
+                o["timer"] = float(timer)
+                if seen:
+                    o["lift"] = rise + o["margin_m"] if not was else max(o["lift"], rise + o["margin_m"])
+                if o["timer"] > 0.0:
+                    published[6], published[7] = 0.5 * sum(o["rate_hz"]), o["lift"]
             if engaged_at >= 0:
-                received = published[1:6]
+                received = published[1:8]
         if iface.has_goal:
             exteroception(now, quat, gyro, vel, period)
         if iface.n_profile:
@@ -1159,6 +1284,44 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
                 PROFILE_LOG.append((now, d.xanchor[wheel_joints].mean(axis=0).copy(), controller.profile_obs.copy(),
                                     true_profile()))
         frames = controller.update(quat, gyro, accel, pos, vel, received, period)
+        if STEP_LOG is not None:
+            def above_ground(p):
+                hit = mujoco.mj_ray(m, d, np.array([p[0], p[1], 0.5]), np.array([0.0, 0.0, -1.0]), GROUND_GROUPS, 1, -1,
+                                    np.zeros(1, dtype=np.int32))
+                return float(p[2] - (max(0.0, 0.5 - hit) if hit >= 0 else 0.0))
+            rb_ = d.site_xmat[imu_site].reshape(3, 3) @ body_from_imu
+            anchors_ = d.xanchor[wheel_joints]
+            # Each tyre's sliding speed over the ground along the heading: the axle's speed less
+            # the rim's (the wheel body's own turning in the world, whatever turns it).
+            heading_ = np.array([rb_[0, 0], rb_[1, 0], 0.0])
+            heading_ /= max(np.linalg.norm(heading_), 1e-9)
+            left_ = np.array([-heading_[1], heading_[0], 0.0])
+            slide_, vel6_ = [], np.zeros(6)
+            for j_ in wheel_joints:
+                mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_BODY, int(m.jnt_bodyid[j_]), vel6_, 0)
+                slide_.append(float(vel6_[3:] @ heading_ - lim.wheel_radius_m * (vel6_[:3] @ left_)))
+            STEP_LOG.append({
+                "t": now, "phase": -1 if phase_start < 0 else phase_index, "fallen": controller.fallen,
+                "gait_phase": controller.gait_phase, "gait_rate": controller.gait_rate,
+                "gait_lift": controller.gait_lift,
+                "force": ground_forces(m, d, step_tyres), "force_peak": step_peak["force"].copy(),
+                "torque_peak": step_peak["torque"].copy(), "speed_peak": step_peak["speed"].copy(),
+                "clearance": np.array([above_ground(p) - lim.wheel_radius_m for p in anchors_]),
+                "axle_z": anchors_[:, 2].copy(), "wheel_xy": anchors_[:, :2].copy(),
+                "knee": min(above_ground(p) for p in d.xanchor[step_knees]),
+                "axle": anchors_.mean(axis=0), "yaw": math.atan2(rb_[1, 0], rb_[0, 0]),
+                "roll": math.atan2(rb_[2, 1], rb_[2, 2]),
+                "pitch": math.atan2(-rb_[2, 0], math.hypot(rb_[0, 0], rb_[1, 0])),
+                "tilt": math.acos(float(np.clip(rb_[2, 2], -1.0, 1.0))),
+                "leg_height": kinematics.leg_state(d.qpos[qadr][iface.leg_idx], lim.leg_geometry,
+                                                   lim.fore_aft_neutral_m, np)[0],
+                "leg_offset": kinematics.leg_state(d.qpos[qadr][iface.leg_idx], lim.leg_geometry,
+                                                   lim.fore_aft_neutral_m, np)[1],
+                "wheel_speed": d.qvel[dadr[spec.wheel_index]].copy(), "slide": np.array(slide_), "push": push, "push_left": push_left,
+                "split_ref": float(controller.ref[3]) if len(controller.ref) > 3 else 0.0,
+                "reflex": float(controller.reflex_state[1] > 0.0)})
+            for value in step_peak.values():
+                value[:] = 0.0
 
         # write()
         for i in range(6):

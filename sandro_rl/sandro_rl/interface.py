@@ -215,6 +215,10 @@ class PolicyInterface:
         from . import reflex
         self.reflex = reflex.settings((c.get("split") or {}).get("reflex"))
         self.wheel_radius = float(lim.wheel_radius_m)
+        # The gait clock of a stepping policy (gait.py), None without one.
+        from . import gait
+        self.gait = gait.settings(c.get("gait"))
+        self.has_gait = self.gait is not None
 
     # ------------------------------------------------------------ observation
     def body_rotation(self, quat_wxyz) -> np.ndarray:
@@ -229,12 +233,13 @@ class PolicyInterface:
         return np.array([height / self.jump_h_max, timer / self.jump_window])
 
     def frame(self, quat_wxyz, gyro, accel, q, v, last_action, command_ref, jump=(0.0, 0.0),
-              goal=None, rays=None, profile=None) -> np.ndarray:
+              goal=None, rays=None, profile=None, gait=None) -> np.ndarray:
         """One observation frame from the measured signals (JOINTS order).
 
         jump: jump_observation(...) for policies trained with jump events;
         goal: goal_observation(...) and rays: ray_observation(...) for the
-        avoid task; profile: profile_observation(...) of /terrain_profile."""
+        avoid task; profile: profile_observation(...) of /terrain_profile;
+        gait: gait.observation(...) for policies with a gait clock (zeros: rolling)."""
         r_body = self.body_rotation(quat_wxyz)
         gravity = r_body.T @ np.array([0.0, 0.0, -1.0])
         q, v = np.asarray(q, float), np.asarray(v, float)
@@ -249,6 +254,8 @@ class PolicyInterface:
                   v[self.wheel_idx] * self.scales["wheel_vel"], np.asarray(last_action, float), command]
         if self.has_jump:
             parts.append(np.asarray(jump, float))
+        if self.has_gait:
+            parts.append(np.zeros(4) if gait is None else np.asarray(gait, float))
         if self.has_goal:
             parts.append(np.asarray(goal, float))
         if self.n_rays:

@@ -1,0 +1,31 @@
+# The flat-floor stepping policy consolidated (docs/DESIGN.md 38): fun_step with landings
+# and lifts beyond the one asked made to cost (fun_step's last checkpoints land with 5
+# weights on a tyre and lift 6 cm for 3 asked), and with agile_terrain_v9s's last curriculum
+# stage (its shoves, planks and hills) and its slow steps, so that rolling (rate 0) keeps
+# v9s's record under the wheel speed limiter.
+#
+#     XLA_PYTHON_CLIENT_MEM_FRACTION=0.35 uv run python -m sandro_rl.train configs/fun_step_v2.yaml \
+#         --resume runs/fun_step_a_ck2000 --out runs/fun_step_v2_a
+#     uv run python scripts/step_runs.py runs/fun_step_v2_a
+inherit: fun_step.yaml
+
+env:
+  rewards:
+    gait_impact_free: 2.0         # weights on a tyre a landing may reach for nothing
+    weights:
+      gait_impact: -20.0
+      gait_overshoot: -2000.0
+  terrain:
+    planks: {height_m: [0.005, 0.03]}
+    hills: {height_m: [0.02, 0.1]}
+  pushes:
+    force_n: 25.0
+    lateral_force_n: 12.0
+    vertical_force_n: 15.0
+    torque_nm: [1.0, 1.0]
+
+train:
+  iterations: 800
+  learning_rate: 1.0e-4
+  desired_kl: 0.005
+  resume_log_std: -2.2

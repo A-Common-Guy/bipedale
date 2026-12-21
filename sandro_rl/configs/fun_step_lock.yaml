@@ -1,0 +1,20 @@
+# Is there anything like walking (docs/DESIGN.md 38): fun_step with the wheels commanded to
+# zero speed while the step input is held (commands.gait.wheel_lock_kd), so the tyres are
+# round feet and the forward speed asked can only come from the legs. Rolling (rate 0) is
+# unchanged. Simulation only.
+#
+#     XLA_PYTHON_CLIENT_MEM_FRACTION=0.35 uv run python -m sandro_rl.train configs/fun_step_lock.yaml \
+#         --resume runs/fun_step_a_ckNNNN --out runs/fun_step_lock_a
+#     uv run python scripts/step_runs.py runs/fun_step_lock_a
+inherit: fun_step.yaml
+
+env:
+  commands:
+    gait:
+      wheel_lock_kd: 5.0
+      speed_fraction: 0.3
+
+train:
+  iterations: 1000
+  learning_rate: 1.0e-4
+  resume_log_std: -2.0

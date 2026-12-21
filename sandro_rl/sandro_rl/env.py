@@ -30,7 +30,7 @@ import numpy as np
 from flax import struct
 from mujoco import mjx
 
-from . import kinematics, latency, reflex, terrain, torque_envelope
+from . import gait, kinematics, latency, reflex, terrain, torque_envelope
 from .interface import (PROFILE_SCALE, goal_observation, profile_known, profile_observation, profile_occluded,
                         profile_shadow, profile_travel, ray_angles, ray_observation)
 from .robot import RobotSpec, rotation_x
@@ -98,7 +98,14 @@ class SandroEnv:
         self.leg_boxes = bool((cfg.get("collision") or {}).get("leg_boxes", False))
         # With the boxes: the links' and the torso's hulls on the floor (collision.add_floor_hulls).
         self.leg_hulls = (cfg.get("collision") or {}).get("leg_hulls")
-        model = terrain.build(base_spec, cfg.get("terrain", {}), leg_boxes=self.leg_boxes, leg_hulls=self.leg_hulls)
+        # Optional gait clock (commands.gait, gait.py): a phase, a step rate and a lift are
+        # commanded, and each tyre is paid for being off the floor in its swing window of the
+        # cycle and loaded in its stance window. The tyres' normal forces come from a touch
+        # sensor each, in the model only with the option.
+        self.gait = gait.settings(cfg["commands"].get("gait"))
+        self.has_gait = self.gait is not None
+        model = terrain.build(base_spec, cfg.get("terrain", {}), leg_boxes=self.leg_boxes, leg_hulls=self.leg_hulls,
+                              **({"tyre_touch": True} if self.has_gait else {}))
         self.spec = RobotSpec.load(base_spec.scene, model=model) if model is not base_spec.model else base_spec
         s = self.spec
         lim = s.limits
@@ -162,6 +169,11 @@ class SandroEnv:
         self.imu_noise = np.array([s.sensor_noise["imu_quat"]] * 4 + [s.sensor_noise["imu_gyro"]] * 3
                                   + [s.sensor_noise["imu_accel"]] * 3, dtype=np.float32)
         self.body_from_imu = jp.array(rotation_x(-s.imu_roll_bias_rad), dtype=jp.float32)
+        if self.has_gait:
+            touch = [mujoco.mj_name2id(s.model, mujoco.mjtObj.mjOBJ_SENSOR,
+                                       s.model.geom(int(g)).name + terrain.TOUCH_SUFFIX) for g in s.tyre_geoms]
+            self.tyre_force_index = jp.array([int(s.model.sensor_adr[t]) for t in touch])
+            self.weight_n = 9.81 * float(s.model.body_subtreemass[s.torso_body])
         offset = cfg["observation"].get("imu_offset_correction", "ros")
         from . import sources
         self.imu_offset_correction = sources.simulated_imu_roll_offset() if offset == "ros" else float(offset)
@@ -347,6 +359,10 @@ class SandroEnv:
             "wheel_clearance": (np.array([1, 0]), np.ones(2)),
             "push": (np.arange(size), np.array([1, -1, 1, -1, -1])[:size]),
             "jump": (np.arange(size), np.ones(size)),
+            # The gait clock: the mirror image of a step is the other wheel's, half a cycle on,
+            # so sin and cos change sign; the rate and the lift stay.
+            "gait": (np.arange(size), np.array([-1, -1, 1, 1])[:size]),
+            "tyre_force": (np.array([1, 0]), np.ones(2)),
             "params": (np.arange(size), np.ones(size)),
             # (distance, cos, sin of the bearing); the rays are symmetric
             # about the forward axis (interface.ray_angles), so they reverse.
@@ -379,6 +395,8 @@ class SandroEnv:
         comps += [("leg_pos", 4), ("leg_vel", 4), ("wheel_vel", 2), ("last_action", 6), ("command", self.n_command)]
         if self.has_jump:
             comps.append(("jump", 2))
+        if self.has_gait:
+            comps.append(("gait", gait.SIZE))
         comps += self._exteroceptive_components()
         return self._layout(comps)
 
@@ -393,6 +411,8 @@ class SandroEnv:
                  ("last_action", 6), ("command", self.n_command)]
         if self.has_jump:
             comps.append(("jump", 2))
+        if self.has_gait:
+            comps.append(("gait", gait.SIZE))
         comps += self._exteroceptive_components()
         comps += [("true_gravity", 3), ("true_gyro", 3), ("base_velocity", 3), ("true_leg_pos", 4),
                  ("true_leg_vel", 4), ("true_wheel_vel", 2), ("leg_height", 2), ("leg_offset", 2),
@@ -405,16 +425,19 @@ class SandroEnv:
             comps.append(("clearance", 1))
         if self.n_profile:
             comps.append(("true_profile", self.n_profile // 2))
+        if self.has_gait:
+            comps.append(("tyre_force", 2))      # privileged: the tyres' normal forces
         return self._layout(comps)
 
     def blind_indices(self):
         """(actor, critic) observation indices of everything but the terrain profile (and the
-        critic's clearance to blocks, which comes with the guard task): where a policy trained
-        without them has its inputs (train.py --resume)."""
+        critic's clearance to blocks, which comes with the guard task) and the gait clock (with
+        the critic's tyre forces): where a policy trained without them has its inputs
+        (train.py --resume)."""
         def keep(layout, repeat):
             offsets = np.concatenate([[0], np.cumsum(layout.sizes)])
             frame = np.concatenate([np.arange(offsets[i], offsets[i + 1]) for i, name in enumerate(layout.names)
-                                    if name not in ("profile", "true_profile", "clearance")])
+                                    if name not in ("profile", "true_profile", "clearance", "gait", "tyre_force")])
             return np.concatenate([frame + k * layout.size for k in range(repeat)])
         return keep(self.actor_layout, self.history), keep(self.critic_layout, 1)
 
@@ -431,6 +454,12 @@ class SandroEnv:
                     var[offsets[i]:offsets[i] + heights] = (0.02 * PROFILE_SCALE) ** 2
                     mean[offsets[i] + heights:offsets[i + 1]] = 0.5
                     var[offsets[i] + heights:offsets[i + 1]] = 0.25
+                elif name == "gait":
+                    # Zero while rolling, so a resumed policy's rolling is not shifted; sin, cos,
+                    # rate and lift within +-1.
+                    var[offsets[i]:offsets[i + 1]] = 0.25
+                elif name == "tyre_force":
+                    mean[offsets[i]:offsets[i + 1]], var[offsets[i]:offsets[i + 1]] = 0.5, 0.25
             return np.tile(mean, repeat), np.tile(var, repeat)
         return stats(self.actor_layout, self.history), stats(self.critic_layout, 1)
 
@@ -626,6 +655,62 @@ class SandroEnv:
         wait = jax.random.uniform(k[0], minval=j["interval_s"][0], maxval=j["interval_s"][1])
         height = jax.random.uniform(k[1], minval=j["height_m"][0], maxval=j["height_m"][1])
         return wait, height
+
+    def _sample_gait(self, rng):
+        """This command's stepping: [step rate Hz (0: rolling), lift m, where the clock starts]."""
+        g = self.gait
+        k = jax.random.split(rng, 4)
+        on = jax.random.uniform(k[0]) < g["probability"]
+        rate = jax.random.uniform(k[1], minval=g["rate_hz"][0], maxval=g["rate_hz"][1])
+        lift = jax.random.uniform(k[2], minval=g["lift_m"][0], maxval=g["lift_m"][1])
+        # Either wheel first: the mirror image of a clock started at 0 starts half a cycle on.
+        start = jp.where(jax.random.uniform(k[3]) < 0.5, 0.0, math.pi)
+        return jp.array([jp.where(on, rate, 0.0), jp.where(on, lift, 0.0), start])
+
+    def _step_at_edges(self, info, data, rng):
+        """The operator's step input at a ledge (commands.gait.at_edges, gait.edge_hold): held
+        with a lift of the rise plus a margin while the ground rises just ahead of a tyre and
+        the robot drives at it, and for hold_s after; otherwise the sampled input."""
+        e = self.gait["at_edges"]
+        info = dict(info)
+        _, r_now = self._body_frame(data)
+        heading = jp.array([r_now[0, 0], r_now[1, 0], 0.0])
+        heading = heading / jp.maximum(jp.linalg.norm(heading), 1e-6)
+        anchors = data.xanchor[self.spec.wheel_joint_ids]
+        ahead = self.wheel_radius + jp.linspace(e["lookahead_m"][0], e["lookahead_m"][1], 3)
+        points = (anchors[:, None, :] + ahead[None, :, None] * heading[None, None, :]).reshape(-1, 3)
+        ground = self.terrain.ground_height(jp.concatenate([anchors, points]), data)
+        rise = jp.max(ground[2:].reshape(2, -1) - ground[:2, None])
+        was = info["gait_edge_timer"] > 0.0
+        seen, info["gait_edge_timer"] = gait.edge_hold(info["gait_edge_timer"], rise, info["command_ref"][0], e, self.dt, jp)
+        pressed = seen & ~was
+        k = jax.random.split(rng, 2)
+        rate = jax.random.uniform(k[0], minval=e["rate_hz"][0], maxval=e["rate_hz"][1])
+        start = jp.where(jax.random.uniform(k[1]) < 0.5, 0.0, math.pi)
+        lift = jp.clip(rise + e["margin_m"], *self.gait["lift_m"])
+        edge = jp.where(pressed, jp.array([rate, lift, start]), info["gait_edge"])
+        # A taller rise seen while it is held (the other wheel's) raises the lift asked.
+        info["gait_edge"] = edge.at[1].set(jp.where(seen, jp.maximum(edge[1], lift), edge[1]))
+        info["gait_floor"] = jp.where(pressed, jp.min(ground[:2]), info["gait_floor"])
+        info["gait_rise"] = jp.where(pressed, rise, jp.where(seen, jp.maximum(info["gait_rise"], rise), info["gait_rise"]))
+        held = info["gait_edge_timer"] > 0.0
+        # A clock already running runs on: only its rate and lift become the ledge's.
+        running = info["gait_base"][0] > 0.0
+        info["gait"] = jp.where(held, info["gait_edge"].at[2].set(jp.where(running, info["gait_base"][2],
+                                                                           info["gait_edge"][2])), info["gait_base"])
+        return info
+
+    def _at_edge(self, info):
+        """1 while the step input is held at a ledge."""
+        if not (self.has_gait and self.gait["at_edges"]):
+            return jp.float32(0.0)
+        return (info["gait_edge_timer"] > 0.0).astype(jp.float32)
+
+    def _stepping(self, info):
+        """1 while a step rate is commanded."""
+        if not self.has_gait:
+            return jp.float32(0.0)
+        return (info["gait"][0] > 0.0).astype(jp.float32)
 
     def jump_observation(self, timer, height):
         """(target clearance / max, remaining fraction of the window), zero outside a jump."""
@@ -908,6 +993,8 @@ class SandroEnv:
         if self.has_jump:
             parts["jump"] = (self.jump_observation(info["jump_timer"], info["jump_height"])
                              * info.get("jump_shown", 1.0))
+        if self.has_gait:
+            parts["gait"] = gait.observation(info["gait_phase"], info["gait"][0], info["gait"][1], self.gait, jp)
         if self.has_goal:
             parts["goal"] = info["goal_obs"]
         if self.n_rays:
@@ -959,6 +1046,11 @@ class SandroEnv:
             extra["obstacle_clearance"] = self.terrain.clearance(mid[:2], heading[:2], self.hull_half, data)
         if self.n_profile:
             extra["profile"] = self._profile_heights(data)
+        if self.has_gait:
+            # The normal force on each tyre [right, left], N, and the ground under each axle.
+            extra["tyre_force"] = data.sensordata[self.tyre_force_index]
+            extra["wheel_ground"] = ground[:2]
+            extra["wheel_along"] = anchors @ heading      # each axle along the heading, m
         if self.guard:
             # The nearest floor ahead of either wheel that is too tall to drive over.
             line = self._profile_heights(data, 0.0, self.guard_line).reshape(2, -1)
@@ -1012,6 +1104,8 @@ class SandroEnv:
         if self.n_profile:
             parts["true_profile"] = profile_observation(truth["profile"], jp.ones(self.n_profile // 2),
                                                         jp)[: self.n_profile // 2]
+        if self.has_gait:
+            parts["tyre_force"] = jp.clip(truth["tyre_force"] / self.weight_n, 0.0, 3.0)
         return jp.concatenate([parts[n] for n in self.critic_layout.names])
 
     # ------------------------------------------------------------ API
@@ -1073,6 +1167,15 @@ class SandroEnv:
             info["reflex"] = reflex.initial(jp)
             info["reflex_on"] = (jax.random.uniform(jax.random.fold_in(k[9], 6))
                                  < self.reflex["probability"]).astype(jp.float32)
+        if self.has_gait:
+            info["gait"] = self._sample_gait(jax.random.fold_in(k[9], 7))
+            info["gait_phase"] = info["gait"][2]
+            info["command"] = self._gait_command(info["command"], info["gait"])
+            if self.gait["at_edges"]:
+                # The sampled step input, the one held at a ledge (rate, lift, start), the
+                # seconds it stays held, and the floor and the rise it was pressed at.
+                info.update({"gait_base": info["gait"], "gait_edge": jp.zeros(3), "gait_edge_timer": jp.float32(-1.0),
+                             "gait_floor": jp.float32(0.0), "gait_rise": jp.float32(0.0)})
         if self.has_jump:
             jump_wait, jump_height = self._sample_jump(jax.random.fold_in(k[9], 1))
             info.update({"jump_wait": jump_wait, "jump_timer": jp.float32(-10.0), "jump_height": jump_height,
@@ -1104,6 +1207,11 @@ class SandroEnv:
         zero = jp.float32(0.0)
         return State(data=data, obs=obs, reward=zero, done=zero, terminated=zero, cat_delta=zero,
                      info=info, metrics=metrics)
+
+    def _gait_command(self, command, gait_command):
+        """The forward and yaw commands of a stepping command, speed_fraction of the sampled ones."""
+        slow = jp.where(gait_command[0] > 0.0, self.gait["speed_fraction"], 1.0)
+        return command.at[0:2].multiply(slow)
 
     def _rotate_base(self, qpos, tilt, yaw):
         """Tilt and turn the whole robot about its axle midpoint (the keyframe's)."""
@@ -1184,6 +1292,12 @@ class SandroEnv:
             capped = jp.clip(applied[wheels_], low / scale, high / scale)
             applied = applied.at[wheels_].set(jp.where(info["reflex_on"] > 0.0, capped, applied[wheels_]))
         new_frame = self._frames(applied, params)
+        if self.has_gait and self.gait["wheel_lock_kd"] > 0.0:
+            # While stepping the wheels are held at zero speed instead of the policy's actions.
+            wheels_ = self.wheel_idx
+            new_frame = new_frame.at[:, wheels_].set(jp.where(
+                self._stepping(info) > 0.0, jp.array([0.0, 0.0, 0.0, self.gait["wheel_lock_kd"], 0.0])[:, None],
+                new_frame[:, wheels_]))
         old_frame = info["frame"]
         delay = params["command_delay"]
 
@@ -1236,11 +1350,16 @@ class SandroEnv:
             data = mjx.step(model, data)
             pstep = pstep + 1
             history = latency.write(history, pstep, self._record(data, params, key, rotor))
+            if self.has_gait:
+                # With the tyres' forces of every physics step: a landing's peak is a step or two long.
+                return (data, history, pstep, drive_tau, rotor), (tau, data.sensordata[self.tyre_force_index])
             return (data, history, pstep, drive_tau, rotor), tau
 
         (data, history, pstep, drive_tau, rotor), taus = jax.lax.scan(
             substep, (state.data, info["history"], info["physics_step"], info["drive_tau"], info["rotor"]),
             (jp.arange(self.decimation), noise_keys))
+        if self.has_gait:
+            taus, tyre_forces = taus
         info["drive_tau"] = drive_tau
         info["rotor"] = rotor
         # The heat of the torque each drive was asked for (the spread in
@@ -1263,6 +1382,16 @@ class SandroEnv:
         info["command_timer"] = info["command_timer"] - self.dt
         new_command, new_duration = self._sample_command(k_cmd, info["command"][2])
         resample = info["command_timer"] <= 0.0
+        if self.has_gait:
+            new_gait = self._sample_gait(jax.random.fold_in(k_cmd, 51))
+            new_command = self._gait_command(new_command, new_gait)
+            edges = self.gait["at_edges"]
+            if edges:
+                info["gait_base"] = jp.where(resample, new_gait, info["gait_base"])
+                info = self._step_at_edges(info, data, jax.random.fold_in(k_cmd, 52))
+            else:
+                info["gait"] = jp.where(resample, new_gait, info["gait"])
+            info["gait_phase"] = gait.advance(info["gait_phase"], info["gait"][0], info["gait"][2], self.dt, jp)
         info["command"] = jp.where(resample, new_command, info["command"])
         info["command_timer"] = jp.where(resample, new_duration, info["command_timer"])
         if self.wave:
@@ -1273,11 +1402,21 @@ class SandroEnv:
                 jp.where(wave[0] > 0.0, wave[0] * jp.sin(wave[2]), info["command"][3]))
         ref = info["command_ref"]
         cmd = info["command"]
+        if self.has_gait and self.gait["at_edges"]:
+            # The operator does not take a ledge at full stick.
+            slow = jp.where(self._at_edge(info) > 0.0, self.gait["at_edges"]["speed_m_s"], 1e6)
+            cmd = cmd.at[0].set(jp.clip(cmd[0], -slow, slow))
         v_ref = ref[0] + jp.clip(cmd[0] - ref[0], -self.accel_limit * self.dt, self.accel_limit * self.dt)
         w_ref = ref[1] + (cmd[1] - ref[1]) * (1.0 - math.exp(-self.dt / self.yaw_tau))
         h_ref = ref[2] + jp.clip(cmd[2] - ref[2], -self.h_rate * self.dt, self.h_rate * self.dt)
         if self.has_roll:
             roll_cmd = cmd[3]
+            if self.has_gait and self.gait["at_edges"] and self.gait["at_edges"]["stride_m"] > 0.0:
+                # At a ledge the operator's controller strides with the clock: the swinging
+                # wheel is asked forward of the stance one (gait.stride), on the split channel.
+                e = self.gait["at_edges"]
+                roll_cmd = jp.clip(roll_cmd + self._at_edge(info) * gait.stride(
+                    info["gait_phase"], info["gait"][0], e["stride_m"], e["stride_lead"], jp), -self.roll_max, self.roll_max)
             if self.reflex is not None:
                 # From the sensors as the policy is about to read them and the forward
                 # reference of the step before, as evaluate.PolicyController does.
@@ -1296,6 +1435,8 @@ class SandroEnv:
             info["command_ref"] = jp.array([v_ref, w_ref, h_ref])
 
         truth = self._truth(data, info)
+        if self.has_gait:
+            truth["tyre_force_peak"] = jp.max(tyre_forces, axis=0)
         info["axle_prev"] = truth["axle"]
         if self.has_jump:
             info["jump_clearance"] = jp.min(truth["clearance"])
@@ -1404,6 +1545,17 @@ class SandroEnv:
         if self.reflex is not None:
             # The share of the time a pulse is running.
             metrics["reflex"] = info["reflex_on"] * (info["reflex"][1] > 0.0)
+        if self.has_gait:
+            # The share of the time a step is commanded, and of it on one tyre alone (the other
+            # unloaded and at least 1 cm clear of the floor) or on none.
+            loaded = truth["tyre_force"] > self.gait["loaded_n"]
+            clear = (truth["tyre_force"] < self.gait["unloaded_n"]) & (truth["clearance"] > 0.01)
+            stepping = self._stepping(info)
+            metrics["gait_on"] = stepping
+            metrics["gait_single"] = stepping * ((loaded[0] & clear[1]) | (loaded[1] & clear[0]))
+            metrics["gait_flight"] = stepping * (~loaded[0] & ~loaded[1])
+            if self.gait["at_edges"]:
+                metrics["gait_edge"] = self._at_edge(info)
         if self.has_goal:
             metrics["goal_distance"] = truth["goal_dist"]
             metrics["goal_reached"] = reached.astype(jp.float32)
@@ -1417,6 +1569,8 @@ class SandroEnv:
         names = list(self.cfg["rewards"]["weights"]) + ["err_forward", "err_yaw", "err_height", "cat_delta", "tilt",
                                                         "err_roll"]
         return (names + (["reflex"] if self.reflex is not None else [])
+                + (["gait_on", "gait_single", "gait_flight"] if self.has_gait else [])
+                + (["gait_edge"] if self.has_gait and self.gait["at_edges"] else [])
                 + (["jump_active", "clearance_min"] if self.has_jump else [])
                 + (["goal_distance", "goal_reached"] if self.has_goal else [])
                 + (["clearance"] if self.has_pillars else []))
@@ -1480,7 +1634,8 @@ class SandroEnv:
             violations.append((c["obstacle"]["margin_m"] - truth["obstacle_clearance"]) / c["obstacle"]["slack"])
         if "wheel_lift" in c and c["wheel_lift"]:
             lift = jp.max(truth["clearance"] - c["wheel_lift"]["limit_m"]) / c["wheel_lift"]["slack"]
-            violations.append(lift * (1.0 - self._jumping(info)))
+            # A step is a lifted wheel.
+            violations.append(lift * (1.0 - self._jumping(info)) * (1.0 - self._stepping(info)))
         if c.get("wheel_speed"):
             # The drives' speed limit, which the simulation does not have.
             spin = jp.max(jp.abs(truth["qd"][self.wheel_idx]))
@@ -1562,6 +1717,54 @@ class SandroEnv:
             "stand_height": jp.clip((truth["imu_height"] - r.get("stand_height_from_m", 0.0))
                                     / (self.stand_imu_height - r.get("stand_height_from_m", 0.0)), 0.0, 1.0),
         }
+        if self.has_gait:
+            # The contact schedule (gait.windows): a tyre in its swing window is paid for its
+            # clearance up to the lift asked while it carries nothing, and costs by the weight
+            # it carries there; a tyre off the floor in its stance window costs. One tyre is
+            # always in its stance window, so a hop on both costs, and a shuffle that never
+            # unloads a tyre earns nothing.
+            stepping = self._stepping(info)
+            swing, stance = gait.windows(info["gait_phase"], self.gait, jp)
+            force = truth["tyre_force"]
+            unloaded = (force < self.gait["unloaded_n"]).astype(jp.float32)
+            loaded = (force > self.gait["loaded_n"]).astype(jp.float32)
+            lift = jp.maximum(info["gait"][1], 1e-3)
+            # A tyre's height above the lower of the two floors the tyres are over: at a ledge
+            # the lift asked is from the floor the robot stands on, not from the ledge's top.
+            clear = truth["clearance"] + truth["wheel_ground"] - jp.min(truth["wheel_ground"])
+            terms["gait_swing"] = stepping * jp.sum(swing * unloaded * jp.clip(clear, 0.0, lift) / lift)
+            terms["gait_swing_force"] = stepping * jp.sum(swing * jp.clip(force / self.weight_n, 0.0, 1.0))
+            terms["gait_stance_air"] = stepping * jp.sum(stance * (1.0 - loaded))
+            # A hard landing: the largest force on a tyre over the physics steps, in weights,
+            # beyond rewards.gait_impact_free of them (squared, capped).
+            hard = jp.clip(truth["tyre_force_peak"] / self.weight_n - r.get("gait_impact_free", 2.0), 0.0, 4.0)
+            terms["gait_impact"] = stepping * jp.sum(hard ** 2)
+            # A lift beyond the one asked, m^2.
+            terms["gait_overshoot"] = stepping * jp.sum(jp.maximum(clear - lift - 0.01, 0.0) ** 2)
+            # The height asked is the stance leg's: the swinging leg is short by its lift.
+            mean_height = jp.sum(truth["heights"] * (1.0 - swing)) / jp.maximum(jp.sum(1.0 - swing), 1.0)
+            terms["track_height"] = jp.where(stepping > 0.0, jp.exp(-((mean_height - ref[2]) / sig["height"]) ** 2),
+                                             terms["track_height"])
+            for name, factor in self.gait["relax"].items():
+                terms[name] = terms[name] * (1.0 - stepping * (1.0 - factor))
+            if self.gait["at_edges"]:
+                # At a ledge: each tyre carrying weight on ground higher than the floor the step
+                # input was pressed on, by the share of the rise it has gained.
+                at_edge = self._at_edge(info)
+                gained = (truth["wheel_ground"] - info["gait_floor"]) / jp.maximum(info["gait_rise"], 0.01)
+                terms["gait_up"] = at_edge * jp.sum(loaded * jp.clip(gained, 0.0, 1.0))
+                # The way there: with both tyres at a face the stance wheel cannot roll on, so
+                # the swinging tyre has to come forward of it (the leg's reach, or the body
+                # turning about the stance tyre), reach_m for all of the pay; once the other
+                # tyre stands on the ledge, catching up with it counts the same; over the
+                # ledge's top it is paid in full.
+                reach = float(r.get("gait_reach_m", 0.08))
+                above = (gained > 0.5).astype(jp.float32)
+                ahead = truth["wheel_along"] - truth["wheel_along"][::-1]
+                credit = jp.clip((ahead + above[::-1] * reach) / reach, 0.0, 1.0)
+                terms["gait_reach"] = at_edge * jp.sum(swing * unloaded * jp.maximum(above, credit))
+                for name, factor in self.gait["at_edges"]["relax"].items():
+                    terms[name] = terms[name] * (1.0 - at_edge * (1.0 - factor))
         if "wheel_slip" in w:
             # The tyres' rim speed against the speed the robot drives at (CTBC's wheel-spin
             # penalty): tyres spinning on an edge they do not climb, beyond a dead band, capped.

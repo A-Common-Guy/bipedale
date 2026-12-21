@@ -1,0 +1,61 @@
+# A wheeled stepping gait (docs/DESIGN.md 38): agile_terrain_v9s with a gait clock
+# (commands.gait, gait.py; after Siekmann et al. 2021, arXiv 2011.01387). The operator's
+# step input gives a rate (cycles per second: one swing of each wheel per cycle) and a
+# lift; the actor sees sin and cos of the clock's phase, the rate and the lift, and the
+# reward pays each tyre for being off the floor in its swing window of the cycle and loaded
+# in its stance window, from the tyres' normal forces (a touch sensor each, the critic's
+# only). Rate 0 is ordinary rolling: the four inputs are zero and v9s's rewards apply as
+# they are. The stance wheel balances the pitch by rolling; the legs have nothing to place a
+# wheel sideways with, so single support is a rocking from tyre to tyre.
+#
+# Stage A, flat floor (low planks and hills, v9s's first curriculum stage):
+#
+#     XLA_PYTHON_CLIENT_MEM_FRACTION=0.35 uv run python -m sandro_rl.train configs/fun_step.yaml \
+#         --resume policies/agile_terrain_v9s --out runs/fun_step_a
+#     uv run python scripts/step_runs.py runs/fun_step_a
+inherit: agile_terrain_v9s.yaml
+
+env:
+  commands:
+    gait:
+      rate_hz: [1.0, 3.0]         # cycles per second
+      lift_m: [0.015, 0.05]
+      swing_fraction: 0.3
+      margin_fraction: 0.04
+      probability: 0.6            # of the commands; the others roll
+      speed_fraction: 0.5         # forward and yaw commands while stepping
+      loaded_n: 5.0
+      unloaded_n: 1.0
+      # While stepping the body rocks from tyre to tyre: the roll terms weigh less.
+      relax: {roll: 0.1, track_roll: 0.0, vertical_velocity: 0.2}
+  rewards:
+    knee_margin_m: 0.035
+    weights:
+      gait_swing: 8.0             # per second with the swinging tyre unloaded at the lift asked
+      gait_swing_force: -4.0      # times the share of the weight on a tyre in its swing window
+      gait_stance_air: -6.0       # a tyre off the floor in its stance window (a hop, a late landing)
+      gait_overshoot: -200.0      # m^2 beyond the lift asked
+      gait_impact: 0.0            # hard landings (fun_step_ledge.yaml weighs them)
+      knee_low: -30.0             # the simulation does not collide the leg links: a knee near the floor costs
+  terrain:
+    planks: {height_m: [0.002, 0.01]}
+    hills: {height_m: [0.0, 0.03]}
+  pushes:
+    force_n: 12.0
+    lateral_force_n: 5.0
+    vertical_force_n: 0.0
+    torque_nm: [0.0, 0.0]
+
+curriculum:
+  stages: []
+
+train:
+  iterations: 2000
+  curriculum_offset: 0
+  learning_rate: 2.0e-4
+  desired_kl: 0.01
+  resume_log_std: -1.6
+
+deploy:
+  safety:
+    oscillation_hold_s: 9.5       # the legs work for as long as the step input is held
