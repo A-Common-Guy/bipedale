@@ -1,0 +1,34 @@
+# PROPOSED, NOT TRAINED. agile_terrain_v12t.yaml's terrain field for the policy with the
+# legs' fore-aft split on the roll stick: agile_terrain_v9s fine-tuned on it. With 6 cm of
+# split held v9s stays up at the terrain courses' 3 cm curbs and stairs, where every policy
+# with its wheels side by side falls (DESIGN.md 37, the baseline), so this is the one whose
+# curb and stair levels can rise. The split commands are v9s's (a quarter of them a stride).
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v12ts.yaml --resume policies/agile_terrain_v9s --out runs/agile_v12ts_a
+#     uv run python scripts/terrain_runs.py --single-contacts policies/agile_terrain_v9s:split=0.06 runs/agile_v12ts_a:split=0.06 runs/agile_v12ts_a
+inherit: agile_terrain_v9s.yaml
+
+env:
+  episode_s: 10.0
+  naconmax_per_env: 32
+  njmax_per_env: 256
+
+  terrain:
+    _replace: true
+    type: field
+    friction: 0.8
+    multiccd: false             # a tyre on a box's edge gets the geometry's normal (terrain.single_contacts)
+    field:
+      tile_m: 6.0
+      cell_m: 0.05
+      levels: 6
+      types: [flat, rough, slope, valley, humps, curbs, stairs, gaps, debris, friction, mixed]
+      curriculum: {start_level: [0, 3], promote: 0.7, demote: 0.35, min_command_m: 1.5}
+
+  observation:
+    critic_scan: {ahead_m: [-0.15, -0.07, 0.07, 0.15, 0.25, 0.4]}
+
+train:
+  iterations: 1500
+  learning_rate: 1.0e-4
+  desired_kl: 0.008
