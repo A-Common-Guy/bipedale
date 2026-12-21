@@ -331,6 +331,9 @@ class SandroEnv:
         # The level curriculum of a field (field.Field.next_level), run by the agent's
         # auto-reset; None for every other terrain.
         self.field_curriculum = self.terrain.curriculum if self.is_field else None
+        # Metric names of the mean level per type row (a type may have two rows).
+        self.field_rows = ([f"level_r{row:02d}_{kind}" for row, kind in enumerate(self.terrain.fs["types"])]
+                           if self.is_field else [])
         d = mujoco.MjData(s.model)
         d.qpos[:] = s.stand_qpos
         mujoco.mj_kinematics(s.model, d)
@@ -339,6 +342,7 @@ class SandroEnv:
         # axle and a third of a radius before and behind it (a field's start height).
         ahead = (d.site_xmat[s.imu_site].reshape(3, 3) @ np.asarray(self.body_from_imu))[:2, 0]
         ahead = ahead / np.linalg.norm(ahead)
+        self.stand_yaw = float(np.arctan2(ahead[1], ahead[0]))      # the stand pose's heading
         self.stand_contacts = jp.asarray(np.concatenate(
             [d.xanchor[s.wheel_joint_ids][:, :2] - self.stand_axle[:2] + shift * self.wheel_radius * ahead
              for shift in (-0.33, 0.0, 0.33)]), dtype=jp.float32)
@@ -1172,7 +1176,7 @@ class SandroEnv:
             # out first and the robot set on the highest ground under its tyres.
             kt = jax.random.split(jax.random.fold_in(k[3], 7), 2)
             tile = self.terrain.state(kt[0], tile)
-            pos, quat = self.terrain.layout(k[3], tile)
+            pos, quat = self.terrain.layout(k[3], tile, yaw + self.stand_yaw)
             data = self.terrain.apply(data, pos, quat)
             start = tile["origin"] + jax.random.uniform(kt[1], (2,), minval=-0.3, maxval=0.3)
             turn = jp.array([[jp.cos(yaw), -jp.sin(yaw)], [jp.sin(yaw), jp.cos(yaw)]])
@@ -1191,6 +1195,13 @@ class SandroEnv:
         h0 = jp.clip(jp.mean(kinematics.leg_state(qpos[self.qadr][self.leg_idx], self.geometry,
                                                   self.neutral, jp)[0]), self.h_min, self.h_max)
         command, duration = self._sample_command(k[6], h0)
+        if self.is_field and self.terrain.fs["face_drive"] and float(self.terrain.fs["face"]) > 0.0:
+            # A faced episode (field.face) starts straight ahead at a speed of field.face_drive.
+            lo, hi = self.terrain.fs["face_drive"]
+            ahead = jax.random.uniform(jax.random.fold_in(k[6], 5), minval=float(lo), maxval=float(hi))
+            faced = self.terrain.faced(k[3])
+            command = jp.where(faced, command.at[0].set(ahead).at[1].set(0.0), command)
+            duration = jp.where(faced, jp.maximum(duration, float(self.terrain.fs["face_drive_s"])), duration)
         ref0 = jp.array([0.0, 0.0, h0, 0.0][: self.n_command])
         wait, push_duration, push_force = self._sample_push(k[7])
         # The rotors start where the wheels are, at rest against the play.
@@ -1627,6 +1638,18 @@ class SandroEnv:
             metrics["clearance"] = jp.minimum(truth["obstacle_clearance"], 2.0)
         if self.is_field:
             metrics["terrain_level"] = info["tile_level"].astype(jp.float32)
+            # Per type row (worlds are dealt over the rows in turn, so the mean over all worlds
+            # of level x rows x [this row] is the row's mean level), the share of the time a
+            # robot is off its own tile, and of the steps that end an episode at the field's edge.
+            level = info["tile_level"].astype(jp.float32)
+            for row, name in enumerate(self.field_rows):
+                mine = len(self.field_rows) * (info["tile_row"] == row)
+                metrics[name] = level * mine
+                metrics[name.replace("level_", "falls_")] = 1000.0 * terminated * mine    # per 1000 steps
+            origin = self.terrain.grid.origin(level, info["tile_row"].astype(jp.float32), jp)
+            metrics["terrain_off_tile"] = jp.any(jp.abs(truth["axle"][:2] - origin)
+                                                 > 0.5 * self.terrain.grid.tile).astype(jp.float32)
+            metrics["terrain_outside"] = self.terrain.outside(truth["axle"][:2]).astype(jp.float32)
         metrics = {k: jp.where(diverged, 0.0, v) for k, v in metrics.items()}
         return State(data=data, obs=obs, reward=reward, done=done, terminated=terminated,
                      cat_delta=cat_delta, info=info, metrics=metrics)
@@ -1640,7 +1663,8 @@ class SandroEnv:
                 + (["jump_active", "clearance_min"] if self.has_jump else [])
                 + (["goal_distance", "goal_reached"] if self.has_goal else [])
                 + (["clearance"] if self.has_pillars else [])
-                + (["terrain_level"] if self.is_field else []))
+                + (["terrain_level", *self.field_rows, *[n.replace("level_", "falls_") for n in self.field_rows],
+                    "terrain_off_tile", "terrain_outside"] if self.is_field else []))
 
     # ------------------------------------------------------------ task terms
     def _terminated(self, truth, info=None):

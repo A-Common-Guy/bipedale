@@ -62,6 +62,15 @@ DEFAULTS = {
     "types": ["flat", "rough", "slope", "valley", "humps", "curbs", "stairs", "gaps", "debris", "friction",
               "mixed"],
     "level": None,           # [lo, hi] drawn at a reset without the curriculum; None: all levels
+    # The share of the episodes whose kit is laid out along the robot's start heading (within
+    # face_spread_rad): a curb's face ahead of it and square to it, the stairs square to it,
+    # the gaps across its way. 0: the kit's bearing is drawn apart from the heading, and an
+    # edge is met square by chance only (DESIGN.md 40).
+    "face": 0.0, "face_spread_rad": 0.2,
+    # face_drive [lo, hi] m/s: a faced episode starts with a command straight ahead at a speed
+    # drawn from it, held face_drive_s at least (on every type), so the edge is met at speed
+    # and square. None: the task's own commands, 7.5 % of which are straight ahead.
+    "face_drive": None, "face_drive_s": 5.0,
     "params": {
         "rough": {"amplitude_m": [0.003, 0.02], "fine_m": [0.001, 0.005], "wavelength_m": 0.4},
         "slope": {"deg": [3.0, 15.0], "platform_m": 1.2},
@@ -311,8 +320,9 @@ class Field(terrain.Terrain):
                 "d": difficulty(self.fs, level.astype(jp.float32)),
                 "origin": self.grid.origin(level.astype(jp.float32), row.astype(jp.float32), jp)}
 
-    def layout(self, rng, state):
-        """Per-episode mocap poses (pos [n, 3], quat [n, 4]) of the kit on the world's tile."""
+    def layout(self, rng, state, heading=None):
+        """Per-episode mocap poses (pos [n, 3], quat [n, 4]) of the kit on the world's tile.
+        `heading`: the yaw the robot starts with, for field.face."""
         n = len(self.items)
         if n == 0:
             return jp.zeros((0, 3)), jp.zeros((0, 4))
@@ -328,6 +338,12 @@ class Field(terrain.Terrain):
         z = jp.full(n, PARK_Z)
         yaw = jp.zeros(n)
         bearing = u(k[0], -math.pi, math.pi)
+        stairs_yaw = u(k[6], -math.pi, math.pi)
+        if heading is not None and float(self.fs["face"]) > 0.0:
+            spread = float(self.fs["face_spread_rad"])
+            faced = self.faced(rng)
+            bearing = jp.where(faced, heading + u(jax.random.fold_in(rng, 22), -spread, spread), bearing)
+            stairs_yaw = jp.where(faced, bearing, stairs_yaw)
 
         steps = self.index["step"]
         if len(steps):
@@ -350,7 +366,7 @@ class Field(terrain.Terrain):
             used = stairs | is_("curbs") | mixed
             xy = xy.at[steps].set(jp.where(stairs, centre[None], curbs_xy))
             z = z.at[steps].set(jp.where(used, jp.where(stairs, stairs_z, curbs_z), PARK_Z))
-            yaw = yaw.at[steps].set(jp.where(stairs, u(k[6], -math.pi, math.pi), bearing))
+            yaw = yaw.at[steps].set(jp.where(stairs, stairs_yaw, bearing))
 
         slabs = self.index["slab"]
         if len(slabs):
@@ -388,6 +404,10 @@ class Field(terrain.Terrain):
         pos = jp.concatenate([origin[None] + xy, z[:, None]], -1)
         quat = jp.stack([jp.cos(0.5 * yaw), jp.zeros(n), jp.zeros(n), jp.sin(0.5 * yaw)], -1)
         return pos, quat
+
+    def faced(self, rng):
+        """Whether the episode whose layout is drawn with `rng` is a faced one (field.face)."""
+        return jax.random.uniform(jax.random.fold_in(rng, 21)) < float(self.fs["face"])
 
     # -------------------------------------------------------- heights
     def field_height(self, x, y):

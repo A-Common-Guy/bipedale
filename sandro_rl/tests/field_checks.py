@@ -75,6 +75,35 @@ def run(overrides=()):
     return out
 
 
+def face_checks():
+    """field.face with field.face_drive through the environment's reset: every episode faced
+    (face 1), on the curbs' top tile. The first command, its timer, and where the curbs'
+    platform lies from the robot's heading."""
+    import jax
+    import jax.numpy as jp
+    import numpy as np
+
+    from sandro_rl import config as config_mod, train
+
+    n = 16
+    cfg = config_mod.load("agile_terrain_v12t.yaml", [f"train.num_envs={n}", "env.graph_mode=null", "env.terrain.field.face=1.0",
+                                                      "env.terrain.field.face_drive=[0.4,0.6]"])
+    env, *_ = train.build(cfg)
+    f = env.terrain
+    tiles = {"row": jp.full(n, f.fs["types"].index("curbs")), "level": jp.full(n, f.levels - 1)}
+    state = jax.jit(jax.vmap(lambda k, t: env.reset(env.mjx_model, k, jp.zeros(8), False, t)))(
+        jax.random.split(jax.random.key(11), n), tiles)
+    xmat = np.asarray(state.data.site_xmat[:, env.spec.imu_site]).reshape(n, 3, 3) @ np.asarray(env.body_from_imu)
+    heading = np.arctan2(xmat[:, 1, 0], xmat[:, 0, 0])
+    big = int(f.index["step"][0])
+    rel = np.asarray(state.data.mocap_pos[:, big, :2]) - np.asarray(f.grid.origin(np.full(n, f.levels - 1), np.asarray(tiles["row"])))
+    ahead = np.linalg.norm(rel, axis=1) > 0.1                 # not under the start
+    off = np.abs((np.arctan2(rel[:, 1], rel[:, 0]) - heading + np.pi) % (2 * np.pi) - np.pi)
+    return {"forward": np.asarray(state.info["command"][:, 0]).tolist(), "yaw": np.asarray(state.info["command"][:, 1]).tolist(),
+            "timer": np.asarray(state.info["command_timer"]).tolist(), "ahead": int(ahead.sum()),
+            "bearing_off_rad": float(off[ahead].max()) if ahead.any() else 0.0}
+
+
 def edge_model(multiccd: bool, height: float = 0.025):
     """The robot's scene with a box 2.5 cm high whose face is at x = 0, and where the stand
     pose's base has to be for the tyres to be 2 mm into its top edge with the axle half way
@@ -129,5 +158,5 @@ def edge_normals():
 
 
 if __name__ == "__main__":
-    print("FIELD_CHECKS " + json.dumps({**run(["env.graph_mode=null"]), "edge": edge_normals()}))
+    print("FIELD_CHECKS " + json.dumps({**run(["env.graph_mode=null"]), "edge": edge_normals(), "face": face_checks()}))
     sys.exit(0)

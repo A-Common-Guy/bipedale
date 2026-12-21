@@ -1,0 +1,16 @@
+# agile_terrain_v12tf.yaml with the faced episodes driven at their edge (field.face_drive,
+# docs/DESIGN.md 40): a faced episode starts with a command straight ahead at 0.3 to 0.8 m/s
+# held for 5 s, on every type. The task's own commands turn at up to 3 rad/s and 7.5 % of
+# them are straight ahead, so in v12t and v12tf a curb was met square and at speed in about
+# one episode of fifty, the curbs' and stairs' rows fell no more often than the flat one,
+# and the checkpoints fell at the courses' 3 cm edges as agile_terrain_v9 does. A third of
+# the episodes faced, so two thirds keep the task's commands from their start.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v12tfd.yaml --resume policies/agile_terrain_v9 --out runs/agile_v12tfd_a
+inherit: agile_terrain_v12tf.yaml
+
+env:
+  terrain:
+    field:
+      face: 0.33
+      face_drive: [0.3, 0.8]

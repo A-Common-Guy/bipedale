@@ -5067,8 +5067,268 @@ checkpoint); all with the curriculum, the critic scan, 1500 iterations and
 `terrain.multiccd: false`. `stand_up_v4` and the `fun_*` policies stay on a
 flat floor (their leg hulls and height rewards need one).
 
-**Verified on the CPU only**: the field through MJX on Warp's CPU device, not
+**Verified on the CPU only when this section was written** (section 40 has the GPU run and answers the first two open points): the field through MJX on Warp's CPU device, not
 on CUDA (`pytest tests/test_field.py -m gpu` is the check). Open: contact
 buffer overflow and steps/s at 6144 worlds; robots that leave their tile;
 levels lost at a resume; a field does not support goals, the range scanner,
 leg hulls or the JAX backend.
+
+## 40. The terrain field on the GPU, and what training on it buys (2026-12-21, not deployed)
+
+Section 39's field had run on the CPU only and nothing had been trained on it. This section
+runs it on the GPU, trains the everyday policy on it five times, and measures the result
+against v6, v9 and v9s. Training uses single contacts (`terrain.multiccd: false`); every edge
+course is evaluated under both contact settings and each number says which. Which setting the
+robot agrees with is still not known. Nothing here is deployed or has run on the robot.
+
+### On the GPU
+
+- `pytest tests/test_field.py -m gpu` passes.
+- 6144 worlds fit: the training process takes 8.5 GB, the card 11.8 of 16.3 GB with the
+  desktop and a virtual machine on it, at `XLA_PYTHON_CLIENT_MEM_FRACTION=0.35`.
+- 49-51k env steps/s (47.7k with the equivariant actor), against 82-97k for the plank
+  terrains: 0.55 times. 800 iterations take 41 min.
+- No contact-buffer or height-field overflow at 32 / 256 per world. The log's warnings are the
+  solver-iteration and EPA-horizon ones of every earlier run (775 and 100 lines in 901
+  iterations; `agile_v11_a` has 676 and 159 in 600).
+- Robots leave their tile in 1.3 % of the steps (3.9 % with `face_drive`), and no episode
+  ended at the field's edge.
+
+### The curriculum does not measure difficulty
+
+New metrics for field runs (`env.py`): the mean level and the falls per 1000 env steps of
+each type row, `terrain_off_tile`, `terrain_outside`.
+
+- The mean level of every type but friction is 3.0-3.3 by iteration 250-300 and stays there;
+  friction sits at 2.0-2.2. When every episode promotes, the rule gives 3.33 (a world climbs
+  to the top and is drawn again). v9 is promoted on nearly every tile from the start.
+- Episodes are in phase: all worlds time out together, so the levels move in a wave every 42
+  iterations.
+- Falls per 1000 env steps (an episode is 1000 steps): flat 0.13-0.16, curbs 0.15-0.20, stairs
+  0.14-0.19, friction 0.36-0.58, the others as flat. v9's own training had 0.19. Only ice
+  costs falls.
+- Why edges cost nothing: the kit's bearing is drawn apart from the robot's heading, and the
+  task's commands turn at up to 3 rad/s; 7.5 % of them are straight ahead. A curb of 3 cm or
+  more met square and at speed is a few episodes in a hundred of the curbs row, too few to
+  move a level or the policy. This is arithmetic from the config, not a measurement.
+
+Two options, both off by default (`field.py`):
+
+- `field.face` (with `face_spread_rad`, 0.2): that share of the episodes have the kit laid
+  out along the start heading, the curbs' platform ahead and square to it, the stairs square
+  to it, the gaps across the way.
+- `field.face_drive: [lo, hi]` (with `face_drive_s`, 5): a faced episode starts with a
+  command straight ahead at a speed from that range, on every type.
+
+### The runs
+
+All from `agile_terrain_v9`, 6144 worlds, learning rate 1e-4 and KL 0.008 as `v12t` has them
+(v9 itself: 5e-5 and 0.005). 218 minutes of GPU.
+
+| run | config | iterations | what |
+|---|---|---|---|
+| `agile_v12t_a` | `agile_terrain_v12t` | 900 of 1500, stopped | the field as section 39 proposed it |
+| `agile_v12tf_a` | `agile_terrain_v12tf` | 800 | `face` 0.5 |
+| `agile_v12tfd_a` | `agile_terrain_v12tfd` | 800 | `face` 0.33, `face_drive` 0.3-0.8 m/s |
+| `agile_v12tfd_a1` | the same, seed 1 | 800 | how much is the seed |
+| `agile_v12tfdle_a` | `agile_terrain_v12tfdle` | 800 | the same with the equivariant actor and the Lipschitz term at 0.001 |
+
+A run with `face`, the equivariant actor and the Lipschitz term but no `face_drive` was
+stopped after 7 minutes in favour of the last row and is not a result.
+
+**Screening, flat floor** (`scripts/recipe_screen.py`; checkpoints in the order given):
+
+| run, iterations | shove falls of 18 at 19.5 rad/s | cruise, m/s | falls at 17.5 rad/s | yaw tables 11-16 / 11-12 | whole loop, no filter | behind 3 Hz: yaw table, whole loop | creep, rad/s |
+|---|---|---|---|---|---|---|---|
+| v9 (section 33) | 0 | 0.78 | 3 | 0.20 / 0.22 | none | 0.12, none | +0.006 |
+| `v12t_a` 300, 600, 900 | 2, 0, 0 | 0.82, 0.82, 0.80 | 14, 16, 18 | 0.21-0.23 / 0.24-0.27 | none | 0.13-0.23, 0.35-0.42 | -0.007, -0.011, -0.032 |
+| `v12tf_a` 400, 600, 800 | 0, 0, 0 | 0.82, 0.80, 0.81 | 18, 4, 18 | 0.18-0.24 / 0.22-0.27 | 0.35, 0.33 at 14 Hz, none | 0.13-0.31, 0.38-0.44 | +0.012, +0.008, +0.036 |
+| `v12tfd_a` 400 to 800 | 2, 3, 1, 3, 0 | 0.84, 0.89, 0.81, 0.85, 0.79 | 18, 18, 16, 18, 3 | 0.17-0.21 / 0.22-0.23 | 0.35, 0.31 at 14 Hz, none in three | 0.12-0.18; none, 0.32, 0.43, 0.32, 0.36 | +0.020, +0.010, -0.005, -0.005, +0.012 |
+| `v12tfd_a1` 600, 700, 800 | 0, 3, 0 | 0.83, 0.88, 0.86 | 16, 18, 18 | 0.17-0.19 / 0.21-0.22 | none, none, 0.32 at 14 Hz | 0.12-0.13, 0.36-0.38 | +0.010, +0.026, +0.011 |
+| `v12tfdle_a` 300 to 800 | 0 in six | 0.83, 0.83, 0.83, 0.84, 0.83, 0.81 | 18, 18, 18, 18, 18, 5 | 0.14-0.16 / 0.17-0.21 | none in five, 0.34 at 29 Hz in one | 0.12-0.23; none in five, 0.32 in one | 0.000 to -0.001 in six |
+
+**Screening, terrain courses** (`scripts/terrain_runs.py`, 0.5 m/s, upright of 6, per
+checkpoint in the same order; default contacts | single contacts):
+
+| course | v9 | `v12t_a` | `v12tf_a` | `v12tfd_a` | `v12tfd_a1` | `v12tfdle_a` |
+|---|---|---|---|---|---|---|
+| humps | 5 | 6, 1, 6 | 6, 2, 5 | 5, 6, 6, 6, 6 | 4, 5, 6 | 6 in six |
+| curbs | 0 \| 2 | 0, 0, 0 \| 3, 1, 1 | 0, 0, 1 \| 3, 4, 5 | 1, 0, 0, 1, 3 \| 5, 4, 4, 2, 3 | 0, 1, 0 \| 4, 2, 1 | 0, 0, 0, 0, 3, 0 \| 3, 3, 4, 2, 2, 3 |
+| stairs | 0 \| 1 | 0, 0, 0 \| 1, 0, 3 | 0, 0, 1 \| 3, 4, 2 | 0, 1, 0, 0, 3 \| 2, 4, 5, 4, 6 | 0, 0, 0 \| 1, 1, 2 | 0, 0, 1, 0, 2, 0 \| 3, 2, 1, 3, 2, 4 |
+| friction | 5 \| 4 | 5, 6, 6 \| 6, 6, 6 | 6, 6, 6 \| 6, 6, 6 | 5, 6, 4, 6, 6 \| 6, 6, 5, 6, 6 | 4, 5, 6 \| 6, 4, 6 | 6 in six \| 6 in six |
+| mixed | 4 \| 6 | 5, 1, 2 \| 6, 6, 6 | 6, 6, 3 \| 6, 6, 6 | 6, 6, 6, 6, 5 \| 6 in five | 6, 6, 6 \| 6, 6, 6 | 6 in six \| 6 in six |
+
+Rough ground, slopes, side slopes, gaps and debris: upright in 6 of 6 for every checkpoint.
+
+- **The field as proposed teaches no edge.** `v12t_a` falls at the 3 cm curb and stair as v9
+  does, in both settings.
+- **A plain fine-tune loses v9's flat floor.** Of the 14 plain checkpoints, 7 have a shove
+  fall at 19.5 rad/s, 11 fall in 14 to 18 of 18 at 17.5 rad/s, the creep reaches 0.036 rad/s,
+  and all but one have a crossing of 0.32-0.44 behind the 3 Hz filter. The cruise is
+  0.79-0.89 m/s where v9's is 0.78.
+- **`face_drive` changes what a checkpoint does at an edge, not reliably.** `v12tfd_a` at 800
+  waits upright in front of a 3 cm curb for the rest of the run (tilt at most 0.20 rad; v9 is
+  down 0.4 s after it gets there). Seed 1 does not do it in any of three checkpoints.
+- **The equivariant actor and the Lipschitz term keep the flat floor on the field**: six
+  checkpoints of six without a shove fall at 19.5 rad/s, creep within 0.001 rad/s, both yaw
+  tables under v9's, and humps, ice and the mixed course in 6 of 6 in every one. The margin at
+  17.5 rad/s is not kept: 18 falls of 18 in five, 5 in the last.
+
+### `runs/agile_v12tfdle_a_ck800`, kept
+
+Terrain courses, 12 runs per cell (`terrain_runs.py --seeds 6`: two plants, six seeds; upright
+at the end, in brackets also past the course's end; default contacts; single contacts):
+
+| course | v6 | v9 | v9s | v9s, 6 cm split | `v12t_a_ck300` | `v12tfd_a_ck800` | **`v12tfdle_a_ck800`** |
+|---|---|---|---|---|---|---|---|
+| rough | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) |
+| slope | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) |
+| side slope | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (6); 12 (6) | 12 (6); 12 (6) |
+| humps | 6 (6); 6 (6) | 10 (10); 10 (10) | 8 (8); 8 (8) | 10 (3); 10 (3) | 12 (12); 12 (12) | 12 (7); 12 (7) | **12 (9); 12 (9)** |
+| curbs | 0 (0); 8 (0) | 0 (0); 5 (0) | 0 (0); 3 (0) | 9 (5); 9 (0) | 0 (0); 7 (0) | 6 (0); 6 (0) | 0 (0); 7 (0) |
+| stairs | 0 (0); 7 (3) | 0 (0); 2 (0) | 0 (0); 5 (0) | 11 (8); 9 (0) | 0 (0); 2 (0) | 7 (0); 12 (0) | 0 (0); 9 (0) |
+| gaps | 12 (6); 12 (12) | 12 (5); 12 (12) | 12 (6); 12 (12) | 12 (12); 12 (12) | 12 (6); 12 (12) | 12 (6); 12 (12) | 12 (6); 12 (12) |
+| debris | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (12) | 12 (12); 12 (9) | 12 (12); 12 (10) |
+| friction | 11 (11); 10 (10) | 9 (9); 8 (8) | 12 (12); 12 (12) | 12 (12); 12 (12) | 10 (10); 11 (11) | 12 (12); 11 (11) | **12 (12); 12 (12)** |
+| mixed | 12 (12); 12 (12) | 8 (8); 12 (12) | 5 (5); 12 (12) | 12 (12); 12 (12) | 10 (10); 12 (12) | 11 (11); 12 (12) | **12 (12); 12 (12)** |
+
+The same courses another way, upright of 6 (default; single):
+
+| | v9 | `v12tfd_a_ck800` | `v12tfdle_a_ck800` |
+|---|---|---|---|
+| 0.3 m/s: curbs | 2; 3 | 5; 6 | 6; 3 |
+| 0.3 m/s: stairs | 2; 3 | 6; 6 | 5; 6 |
+| 0.3 m/s: friction | 5; 4 | 4; 4 | 6; 6 |
+| 0.3 m/s: mixed | 3; not run | 6; 6 | 4; 6 |
+| 0.8 m/s: curbs | 0; 0 | 0; 0 | 0; 0 |
+| 0.8 m/s: stairs | 0; 6 | 0; 6 | 0; 6 |
+| 0.8 m/s: humps, friction, mixed | 6, 6, 6; 6, 6, not run | 6, 6, 6; 6, 6, 6 | 6, 6, 6; 6, 6, 6 |
+| met at 0.1 rad (`--oblique 0.1`): curbs | 2; 4 | 6; 4 | 3; 5 |
+| at 0.1 rad: stairs | 1; 0 | 5; 6 | 3; 5 |
+| at 0.1 rad: humps | 3; 3 | 6; 6 | 6; 6 |
+| at 0.1 rad: friction | 5; 6 | 6; 6 | 6; 6 |
+
+The plank and steps courses (`scripts/contact_runs.py`, of 27, limiter 19.5 rad/s; upright,
+in brackets both tyres over the 2.5 cm plank; steps: upright, then the runs with the axle past
+the 3, 4, 5 and 6 cm planks; the plank rows of v6, v9 and v9s are section 39's):
+
+| | plank 0.5 m/s, default | single | plank 0.7 m/s, default | single | steps, default | steps, single |
+|---|---|---|---|---|---|---|
+| v6 | 0 (1) | 27 (27) | 0 (2) | 27 (27) | 3; 0, 0, 0, 0 | 4; 14, 0, 0, 0 |
+| v9 | 1 (2) | 23 (22) | 0 (0) | 27 (27) | 0; 0, 0, 0, 0 | 22; 8, 2, 2, 1 |
+| v9s, stick centred | 0 (0) | 18 (15) | 0 (0) | 27 (27) | 0; 0, 0, 0, 0 | 14; 6, 0, 0, 0 |
+| v9s, 6 cm split | 26 (26) | 27 (25) | 27 (27) | 27 (27) | 24; 27, 21, 5, 1 | 24; 9, 3, 3, 1 |
+| `v12t_a_ck300` | 0 (4) | 22 (20) | 0 (0) | 27 (27) | 1; 0, 0, 0, 0 | 17; 18, 2, 0, 0 |
+| `v12t_a_ck900` | 0 (2) | 23 (18) | 0 (0) | 27 (27) | 0; 0, 0, 0, 0 | 14; 14, 1, 0, 0 |
+| `v12tfd_a_ck600` | 5 (5) | 27 (8) | 2 (2) | 27 (27) | 9; 0, 0, 0, 0 | 24; 0, 0, 0, 0 |
+| `v12tfd_a_ck800` | 8 (11) | 26 (8) | 0 (0) | 27 (27) | 14; 0, 0, 0, 0 | 26; 2, 0, 0, 0 |
+| `v12tfdle_a_ck700` | 0 (0) | 26 (25) | 0 (0) | 27 (27) | 15; 1, 0, 0, 0 | 12; 16, 1, 0, 0 |
+| **`v12tfdle_a_ck800`** | 0 (0) | 25 (11) | 0 (0) | 27 (27) | 7; 0, 0, 0, 0 | 21; 12, 0, 0, 0 |
+
+The rows of section 33 (v6, v9 and v9s from sections 33 and 37; v9's manners measured again
+on this day and the same):
+
+| | v6 | v9 | v9s | `v12tfd_a_ck800` | **`v12tfdle_a_ck800`** |
+|---|---|---|---|---|---|
+| Standing pitch, rad (MJCF, nominal) | +0.025 | +0.009 | -0.010 | +0.030 | +0.021 |
+| Its deviation standing, rad | | 0.009 | | 0.008 | 0.022 |
+| Stagger standing, m | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| Lowest height held (`default`), m | 0.120 | 0.120 | 0.091 | 0.120 | 0.120 |
+| Pitch RMS, fitted, rad | 0.012-0.015 | 0.011-0.014 | 0.011-0.015 | 0.014-0.017 | 0.013-0.015 |
+| Yaw error, fitted, rad/s | 0.033-0.041 | 0.022-0.028 | 0.021-0.031 | 0.031-0.033 | 0.023-0.031 |
+| Speed error, fitted, m/s | 0.084-0.106 | 0.074-0.096 | 0.076-0.097 | 0.077-0.098 | 0.083-0.102 |
+| Yaw creep straight, fitted, rad/s; off the line after 3.5 m | +0.017; 0.55 m | +0.006; 0.23 m | +0.017; 0.27 m | +0.011; 0.14 m | **-0.001; 0.04-0.05 m** |
+| Straight on the MJCF: heading turned in 8 s, rad | -0.53 to +0.10 | -1.16 to +0.04 | +0.05 | -0.86 to +0.03 | -0.02 to -0.01 |
+| Turn at 1.5 rad/s and 0.5 m/s, fitted: left; right, rad/s | 1.55; 1.52 | 1.54; 1.51 | 1.56; 1.50 | 1.62; 1.57 | 1.59; 1.58 |
+| Gate, no filter: yaw tables; whole loop | 0.22 / 0.25; none | 0.20 / 0.22; none | 0.13 / 0.17; none | 0.20 / 0.23; none | **0.16 / 0.20; none** |
+| Behind the 3 Hz filter: yaw table, whole loop | 0.20, 0.36 | 0.12, none | 0.08, none | 0.12, 0.36 at 25.8 Hz | 0.13, none |
+| Shove falls of 18 at 19.5 rad/s (largest tilt, rad) | 3 | 0 (0.20) | 0 (0.24) | 0 (0.25) | 0 (0.17) |
+| Limiter off | 0 | 0 | 0 | 0 | 0 |
+| Limiter 17.5 rad/s: full stick; 0.8 of it | 17; 1 | 3; 0 | 0; 0 | 3; 0 | **5**; 0 |
+| Cruise at full stick, m/s; stop from it | 0.85 (0.84-0.98); 0.40 m | 0.78 (0.76-0.84); 0.37 m | 0.74; 0.37 m | 0.79 (0.78-0.85); 0.37 m | 0.81 (0.79-0.85); 0.42 m |
+| `--compare` of 12; `standard_runs.py` of 48 | 12; 48 | 12; 48 | 12; 48 | 12; 48 | 12; 48 |
+| Wheel effort RMS, MJCF, nominal / slow SPI, Nm; peak | 0.44 / 2.43; 28 / 50 Hz | 0.48 / 2.22; 28 / 50 Hz | 0.28 / 0.33; none | 0.43 / 1.65; 27 / 50 Hz | **0.32 / 0.32; none** |
+| Worst wheel torque RMS, slow SPI IMU, MJCF, Nm | 10.7 | 10.1 | 1.0 | 7.3 | **0.6** |
+| Wheel effort RMS, fitted, Nm; 5-15 Hz share | 0.13-0.15; 0.26-0.27 | 0.14-0.17; 0.30-0.31 | 0.13-0.16; 0.22-0.26 | 0.14-0.16; 0.31-0.34 | 0.14-0.15; **0.16-0.19** |
+
+Against what section 39 said training had to beat:
+
+- **5 cm humps on the fitted plant: met.** 12 of 12 upright, 6 of them on the fitted plant
+  (v9 4, v6 0), 9 past the course's end; the other three drive slower than asked and are
+  short of 8 m when the run ends.
+- **Ice of 0.1: met.** 12 of 12 in both settings (v9 9 and 8, its falls on the MJCF plant),
+  and 6 of 6 at 0.3 and at 0.8 m/s. The mixed course's ice, where v9 falls in 4 of 6 on the
+  fitted plant, 12 of 12.
+- **Edges of 3 cm and up: not met.** No checkpoint has a run past the curbs course in either
+  setting. With single contacts the kept checkpoint stays upright more often than v9 by
+  stopping at the 3 or 4 cm edge (curbs 7 of 12, v9 5; stairs 9, v9 2). With default contacts
+  at 0.5 m/s it falls as v9 does (0 of 12 on both); at 0.3 m/s it stops upright in 6 and 5 of
+  6 (v9 2 and 2), at 0.8 m/s it falls in 6 of 6 like v9.
+- `v12tfd_a_ck800` is the one checkpoint that stops upright at 3 cm edges with default
+  contacts at 0.5 m/s (curbs 6 of 12, stairs 7, all but one on the MJCF plant; met at 0.1 rad
+  6 and 5 of 6). It is one of its run's five, the only one of them without a shove fall, and
+  the second seed has none like it.
+
+What the kept checkpoint costs:
+
+- **The margin under a harder limiter.** 5 shove falls of 18 at 17.5 rad/s (v9 3, v9s 0), and
+  its five sister checkpoints fall in 18. They cruise at 0.83-0.84 m/s, it at 0.81, v9 at 0.78.
+- **Slower over hard ground.** On the 15 degree side slope and the 5 cm humps it drives well
+  under the 0.5 m/s asked, so 6 and 3 runs of 12 are short of the course's end.
+- **It stops where v9 crosses.** On the 2.5 cm plank at 0.5 m/s with single contacts it is
+  upright in 25 of 27 with 11 over the plank (v9 23 with 22); at 0.7 m/s 27 of 27 over it.
+- Standing on the stock MJCF its pitch moves 0.022 rad about +0.021 (v9 0.009 about +0.009);
+  on the fitted plant 0.0014.
+- A network twice as wide (section 34), not timed on the Pi.
+
+### Section 38's ledges under single contacts
+
+`SANDRO_MULTICCD=0` with section 38's commands. Both tyres on top, of 18, at 3, 4, 5, 6, 7 and
+8 cm, 0.5 m/s unless said:
+
+| | default contacts (section 38) | single contacts | standing at the end, single |
+|---|---|---|---|
+| `agile_terrain_v9s`, stick centred | 18, 18, 0, 0, 0, 0 | 4, 0, 0, 0, 0, 0 | 13, 15, 4, 1, 0, 0 |
+| `agile_terrain_v9s`, 8 cm of split held | 18, 6, 0, 0, 0, 0 | 0, 0, 0, 0, 0, 0 | 18, 17, 18, 17, 18, 17 |
+| `runs/agile_v11_a_ck300` (the reflex) | 18, 15, 2, 2, 0, 0 | 10, 1, 0, 0, 0, 0 | 17, 16, 15, 12, 10, 8 |
+| `fun_step_v2_a_ck800`, the operator's step input and the stride | 17, 13, 2, 2, 0, 0 | 15, 9, 0, 0, 0, 0 | 18, 16, 13, 11, 5, 6 |
+| `fun_step_a_ck2000`, the same | 18, 16, 7, 1, 0, 0 | 18, 12, 2, 0, 0, 0 | 18, 17, 17, 12, 12, 10 |
+| `fun_step_ledge_d_ck600`, 0.3 m/s | 7, 0, 0, 0, 0, 0 | 6, 3, 0, 0, 0, 0 | 18 in all six |
+
+The steps course, both tyres over the 3, 4, 5 and 6 cm planks (standing at the end):
+`fun_step_v2_a_ck800` with the stride 18, 14, 5, 2 (16) where it had 15, 10, 6, 1 (6); v9s
+with split 0, 0, 0, 0 (17) where it had 18, 9, 2, 0 (14); the reflex 14, 3, 0, 0 (17) where
+it had 17, 11, 5, 0 (9).
+
+With single contacts the stepping gait with the stride is the best at a 3 or 4 cm ledge (15
+and 9; rolling 4 and 0, the reflex 10 and 1), where with default contacts rolling was as good.
+The split and the reflex, both trained on default contacts, get onto little or nothing.
+Nothing gets onto 5 cm or more in more than 2 runs of 18 in either setting.
+
+### Tools
+
+- `scripts/terrain_runs.py --seeds N` (seeds 1 to N per plant) and `--oblique RAD` (the
+  robot turns by RAD first and the operator holds that heading).
+- `tests/field_checks.py` `face_checks`: `face` and `face_drive` through the environment's
+  reset, on Warp's CPU device and, marked gpu, on the GPU.
+
+### Assumptions and open issues
+
+- One seed of `agile_terrain_v12tfdle.yaml`. Its flat floor holds over six checkpoints; its
+  terrain rows are 12 runs of one checkpoint and 6 runs of five others.
+- The plain runs use `v12t`'s steps (1e-4, KL 0.008), twice v9's. Whether the steps or the
+  field cost the manners was not separated.
+- The equivariant actor and the Lipschitz term were not run apart on the field; that the
+  quiet wheel under the slow SPI IMU is the Lipschitz term's is section 35's finding, not
+  this one's.
+- That the falls at 17.5 rad/s follow the cruise is read from 20 checkpoints, not tested;
+  `commands.wheel_speed_m_s` at 0.90 or 0.85 (section 33) is the lever and was not tried here.
+- `face_drive` makes a third of the episodes start straight ahead for 5 s. What that does to
+  turning was looked at only through the rows above.
+- The level curriculum is at its ceiling. A harder field (taller curbs, more of the rows on
+  edges, promotion by type) or a rule that needs the edge crossed was not tried.
+- The oblique, 0.3 and 0.8 m/s rows are 6 runs per cell.
+- Not run: `agile_terrain_v12tl`, `v12ts` and `v12tc`; a full 1500 iterations; the lag sweep,
+  `sim_ringing.py`, videos.
+- Which contact setting the robot agrees with is still open (section 39): one run at a 2 cm
+  edge met square at 0.5 m/s would tell.

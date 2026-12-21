@@ -213,6 +213,37 @@ def test_the_kit_comes_out_by_type_and_rises_with_the_level(world):
     assert np.all(gap > 0.6 * p["gaps"]["width_m"][1] - 1e-6) and np.all(gap <= p["gaps"]["width_m"][1] + 1e-6)
 
 
+def test_face_lays_the_kit_out_along_the_start_heading(world):
+    """field.face: the curbs' platform ahead of the robot and square to it within the spread,
+    the stairs square to it, the slabs one after the other along its way. Off (the default)
+    the layout is the same whatever the heading."""
+    spec, _, f = world
+    faced = field.Field(spec, {**CFG, "field": {**CFG["field"], "face": 1.0, "face_spread_rad": 0.2}})
+    row = lambda kind: jp.int32(f.fs["types"].index(kind))
+    angle = lambda quat: 2.0 * np.arctan2(quat[:, 3], quat[:, 0])
+    off = lambda a, b: np.abs((np.asarray(a) - b + np.pi) % (2 * np.pi) - np.pi)
+    for seed in range(8):
+        key, heading = jax.random.key(seed), -3.0 + 0.8 * seed
+        for kind in ("curbs", "stairs", "gaps"):
+            tile = f.state(key, {"row": row(kind), "level": jp.int32(f.levels - 1)})
+            plain = [np.asarray(x) for x in f.layout(key, tile)]
+            same = [np.asarray(x) for x in f.layout(key, tile, heading)]
+            assert all(np.array_equal(a, b) for a, b in zip(plain, same)), "face off: the heading changed the layout"
+            pos, quat = (np.asarray(x) for x in faced.layout(key, tile, heading))
+            rel = pos[:, :2] - np.asarray(tile["origin"])
+            if kind == "curbs":
+                big = f.index["step"][0]
+                assert off(angle(quat[[big]]), heading)[0] <= 0.2 + 1e-5
+                if np.linalg.norm(rel[big]) > 0.1:                  # not under the start: ahead of it
+                    assert off(np.arctan2(rel[big, 1], rel[big, 0]), heading) <= 0.2 + 1e-5
+            elif kind == "stairs":
+                assert np.all(off(angle(quat[f.index["step"]]), heading) <= 0.2 + 1e-5)
+            else:
+                slabs = rel[f.index["slab"]]
+                along = slabs[-1] - slabs[0]
+                assert off(np.arctan2(along[1], along[0]), heading) <= 0.2 + 1e-5
+
+
 @pytest.mark.parametrize("kind", field.TYPES)
 def test_a_robot_put_down_on_each_type_rests_on_it(world, kind):
     """CPU MuJoCo: on the type's hardest tile, at the start and 1.5 m from it, the tyres
@@ -403,6 +434,11 @@ def _assert_field_checks(out):
     edge = out["edge"]
     assert edge["off"] and all(np.allclose(normal, edge["expected"], atol=0.02) for normal in edge["off"])
     assert edge["on"] and all(np.allclose(normal, [1.0, 0.0, 0.0], atol=0.02) for normal in edge["on"])
+    # field.face and face_drive (field_checks.face_checks): a faced episode starts straight
+    # ahead at a speed of the range, held 5 s, with the curbs' platform ahead of the robot.
+    face = out["face"]
+    assert all(0.4 <= v <= 0.6 for v in face["forward"]) and all(w == 0.0 for w in face["yaw"])
+    assert all(t >= 5.0 for t in face["timer"]) and face["ahead"] >= 4 and face["bearing_off_rad"] <= 0.2 + 1e-4
 
 
 def test_the_field_carries_the_tyres_in_warp_on_the_cpu_device():
@@ -417,7 +453,7 @@ def test_the_field_carries_the_tyres_in_warp_on_the_cpu_device():
 def test_the_field_carries_the_tyres_in_warp_on_the_gpu():
     sys.path.insert(0, str(Path(__file__).parent))
     import field_checks
-    _assert_field_checks({**field_checks.run(), "edge": field_checks.edge_normals()})
+    _assert_field_checks({**field_checks.run(), "edge": field_checks.edge_normals(), "face": field_checks.face_checks()})
 
 
 def test_critic_scan_is_the_critics_alone_and_resumes_from_a_blind_checkpoint():
@@ -473,7 +509,8 @@ def test_configs_without_a_field_are_untouched():
     from sandro_rl.ppo import PPO
     fields = sorted(p.stem for p in config_mod.CONFIG_DIR.glob("*.yaml")
                     if config_mod.load(p)["env"].get("terrain", {}).get("type") == "field")
-    assert fields == ["agile_terrain_v12t", "agile_terrain_v12tc", "agile_terrain_v12tl", "agile_terrain_v12ts"]
+    assert fields == ["agile_terrain_v12t", "agile_terrain_v12tc", "agile_terrain_v12tf", "agile_terrain_v12tfd",
+                      "agile_terrain_v12tfdle", "agile_terrain_v12tl", "agile_terrain_v12ts"]
     spec = RobotSpec.load()
     assert terrain.build(spec, {}) is spec.model
     cfg = config_mod.load("agile_terrain_v9.yaml", ["env.impl=jax", "env.graph_mode=null"])
@@ -500,7 +537,8 @@ def test_the_proposed_configs_build_at_the_stage_they_train_at():
     field with its 21 boxes, single contacts, and the critic's scan."""
     from sandro_rl import train
     spec = RobotSpec.load()
-    for name in ("agile_terrain_v12t", "agile_terrain_v12ts", "agile_terrain_v12tl", "agile_terrain_v12tc"):
+    for name in ("agile_terrain_v12t", "agile_terrain_v12ts", "agile_terrain_v12tl", "agile_terrain_v12tc",
+                 "agile_terrain_v12tf", "agile_terrain_v12tfd", "agile_terrain_v12tfdle"):
         cfg = config_mod.load(f"{name}.yaml")
         staged, _ = train.config_at(cfg, train.curriculum_stages(cfg), 1 + int(cfg["train"].get("curriculum_offset", 0)))
         t = staged["env"]["terrain"]
@@ -513,6 +551,13 @@ def test_the_proposed_configs_build_at_the_stage_they_train_at():
     reflex = config_mod.load("agile_terrain_v12tc.yaml")["env"]["commands"]["split"]["reflex"]
     assert reflex["split_m"] == 0.08
     assert config_mod.load("agile_terrain_v12tl.yaml")["train"]["lipschitz"]["coef"] == 0.001
+    # The runs of docs/DESIGN.md 40: the kit along the start heading, the faced episodes driven.
+    faced = config_mod.load("agile_terrain_v12tfdle.yaml")
+    assert faced["env"]["terrain"]["field"]["face"] == 0.33 and faced["env"]["terrain"]["field"]["face_drive"] == [0.3, 0.8]
+    assert faced["train"]["equivariant_actor"] and faced["train"]["lipschitz"]["coef"] == 0.001
+    assert config_mod.load("agile_terrain_v12tf.yaml")["env"]["terrain"]["field"]["face"] == 0.5
+    assert "face_drive" not in config_mod.load("agile_terrain_v12tf.yaml")["env"]["terrain"]["field"]
+    assert field.DEFAULTS["face"] == 0.0 and field.DEFAULTS["face_drive"] is None
 
 
 def test_the_fingerprint_does_not_know_the_terrain():

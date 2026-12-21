@@ -1,0 +1,17 @@
+# agile_terrain_v12t.yaml with half of the episodes' kit laid out along the robot's start
+# heading (field.face, docs/DESIGN.md 40): the curbs' platform ahead of it and square to it
+# within 0.2 rad, the stairs square to it, the gaps across its way. In v12t the kit's bearing
+# is drawn apart from the heading, every type but friction sat at the curriculum's ceiling
+# after 300 iterations, and the checkpoints fell at the terrain courses' 3 cm edges met
+# square as agile_terrain_v9 does. 800 iterations: the levels of v12t stopped moving at 300.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v12tf.yaml --resume policies/agile_terrain_v9 --out runs/agile_v12tf_a
+inherit: agile_terrain_v12t.yaml
+
+env:
+  terrain:
+    field:
+      face: 0.5
+
+train:
+  iterations: 800

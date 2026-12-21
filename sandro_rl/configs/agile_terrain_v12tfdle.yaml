@@ -1,0 +1,18 @@
+# agile_terrain_v12tfd.yaml (the terrain field, a third of the episodes driven straight at
+# their kit) with the two flat-floor strategies of docs/DESIGN.md 37: the Lipschitz term on the
+# rate channels at 0.001 (train.lipschitz, section 35) and the strictly equivariant actor
+# (train.equivariant_actor, section 34). The plain fine-tunes on the field lost
+# v9's flat-floor manners (creep to -0.03 rad/s, 14 to 18 shove falls of 18 with the limiter
+# at 17.5 rad/s, a whole-loop crossing behind the 3 Hz filter): docs/DESIGN.md 40. The
+# resumed network is v9 made symmetric, which is not v9.
+#
+# Not deployed. The exported policy.onnx is a plain MLP of twice the width.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v12tfdle.yaml --resume policies/agile_terrain_v9 --out runs/agile_v12tfdle_a
+inherit: agile_terrain_v12tfd.yaml
+
+train:
+  equivariant_actor: true
+  lipschitz:
+    coef: 0.001
+    weights: {default: 0.0, gyro: 1.0, leg_vel: 1.0, wheel_vel: 1.0}
