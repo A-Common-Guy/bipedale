@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -11,12 +12,55 @@
 
 namespace sandro_controllers {
 
+// y = W x + b for W (rows x columns) stored column-major: every output is its
+// bias plus the products in column order, with W read once from front to
+// back. Written for a microcontroller (see the definition); MlpPolicy uses it,
+// and an exponential evaluated only for the negative ELU inputs, when built
+// with SANDRO_CONTROLLERS_COLUMN_KERNEL. Eigen takes the sums in another
+// order, so the actions agree to rounding, not bit for bit. x and y must not
+// overlap.
+void affine_by_columns(const float *weight, const float *bias, const float *x, float *y,
+                       std::size_t rows, std::size_t columns);
+
+// Emulation of the integer inference a microcontroller would run, to try on
+// the robot what sandro_rl/scripts/quantization_study.py measures in
+// simulation. The arithmetic stays float; the values are put on the grids.
+struct MlpQuantization {
+  // Weights rounded to this many bits (2 to 16), symmetric about zero; 0: as
+  // exported.
+  int weight_bits{0};
+  // One scale per output row instead of one per layer.
+  bool per_row{false};
+  // Every layer's input rounded to this many bits (2 to 16) over its range
+  // below, saturating outside it; 0: float.
+  int activation_bits{0};
+  // {low, high} of each layer's input in order (the normalised observation,
+  // then each hidden layer's output), as seen in a calibration run.
+  std::vector<double> activation_ranges;
+
+  bool active() const { return weight_bits != 0 || activation_bits != 0; }
+};
+
 // The actor exported by sandro_rl/sandro_rl/export_ros.py: observation
 // normaliser, dense layers with one hidden activation, action clip. Loading
 // allocates; run() does not.
 class MlpPolicy {
 public:
+  MlpPolicy() = default;
+  // The layers are views into the loaded image: movable, not copyable.
+  MlpPolicy(const MlpPolicy &) = delete;
+  MlpPolicy &operator=(const MlpPolicy &) = delete;
+  MlpPolicy(MlpPolicy &&) = default;
+  MlpPolicy &operator=(MlpPolicy &&) = default;
   bool load(const std::string &path, std::string *error);
+  // The same file as an image in memory, used in place: the weights are read
+  // where they lie (a microcontroller's flash), so `data` must be aligned for
+  // float and outlive the policy. `name` is for the error text.
+  bool load(const std::uint8_t *data, std::size_t size, const std::string &name,
+            std::string *error);
+  // Puts the loaded policy on the grids of `quantization`; false, with the
+  // policy as loaded, when it does not fit the policy. Load again to undo.
+  bool quantize(const MlpQuantization &quantization, std::string *error);
   std::size_t input_size() const { return static_cast<std::size_t>(mean_.size()); }
   std::size_t output_size() const {
     return weights_.empty() ? 0U : static_cast<std::size_t>(weights_.back().rows());
@@ -29,9 +73,15 @@ private:
   float action_clip_{};
   Eigen::VectorXf mean_;
   Eigen::VectorXf inverse_std_;
-  // Each stored as (out x in), so a layer is y = W x + b.
-  std::vector<Eigen::MatrixXf> weights_;
-  std::vector<Eigen::VectorXf> biases_;
+  // The file's contents when loaded from a path; empty for an image in memory.
+  std::vector<float> storage_;
+  // Views into the image. Each weight as (out x in), so a layer is y = W x + b.
+  // The rounded weights after quantize(); the views then point here.
+  std::vector<float> quantized_;
+  int activation_levels_{0};  // 2^bits - 1, or 0 for float layer inputs
+  std::vector<float> activation_ranges_;
+  std::vector<Eigen::Map<const Eigen::MatrixXf>> weights_;
+  std::vector<Eigen::Map<const Eigen::VectorXf>> biases_;
   std::vector<Eigen::VectorXf> activations_;
 };
 
@@ -41,6 +91,12 @@ private:
 // order, the training's JOINTS.
 struct RlPolicySettings {
   std::string policy_file;
+  // When set, the policy is this image in memory instead of policy_file
+  // (MlpPolicy::load: aligned for float, alive as long as the core).
+  const std::uint8_t *policy_data{nullptr};
+  std::size_t policy_size{0};
+  // A test of quantised inference (MlpQuantization); off by default.
+  MlpQuantization quantization{};
   double policy_rate_hz{100.0};
   int history{4};
   int history_stride{1};  // policy steps between the stacked frames

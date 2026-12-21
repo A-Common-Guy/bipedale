@@ -4,7 +4,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#ifndef SANDRO_CONTROLLERS_NO_FILES
 #include <fstream>
+#endif
 
 namespace sandro_controllers {
 namespace {
@@ -14,14 +16,31 @@ constexpr std::array<std::size_t, 2> kWheels{2U, 5U};
 // gravity, gyro, leg position, leg velocity, wheel velocity, last action
 constexpr int kFrameWithoutCommand = 3 + 3 + 4 + 4 + 2 + 6;
 
-template <typename T> bool read(std::ifstream &in, T &value) {
-  return static_cast<bool>(in.read(reinterpret_cast<char *>(&value), sizeof(T)));
-}
+// A cursor over a policy image; every field of the format is 4 bytes wide.
+struct Image {
+  const std::uint8_t *data;
+  std::size_t left;
 
-bool read_floats(std::ifstream &in, float *data, std::size_t count) {
-  return static_cast<bool>(in.read(reinterpret_cast<char *>(data),
-                                   static_cast<std::streamsize>(count * sizeof(float))));
-}
+  template <typename T> bool read(T &value) {
+    if (left < sizeof(T)) {
+      return false;
+    }
+    std::memcpy(&value, data, sizeof(T));
+    data += sizeof(T);
+    left -= sizeof(T);
+    return true;
+  }
+  // `count` floats in place, or null when the image ends before them.
+  const float *floats(const std::size_t count) {
+    if (left / sizeof(float) < count) {
+      return nullptr;
+    }
+    const auto *values = reinterpret_cast<const float *>(data);
+    data += count * sizeof(float);
+    left -= count * sizeof(float);
+    return values;
+  }
+};
 
 bool finite(const RlPolicyState &state) {
   for (std::size_t i = 0; i < 6; ++i) {
@@ -43,66 +62,208 @@ bool imu_fresh(const RlPolicyState &state) {
 
 } // namespace
 
+void affine_by_columns(const float *weight, const float *bias, const float *x, float *y,
+                       const std::size_t rows, const std::size_t columns) {
+  const float *__restrict w = weight;
+  float *__restrict out = y;
+  for (std::size_t i = 0; i < rows; ++i) {
+    out[i] = bias[i];
+  }
+  // Every output is its bias plus the products in column order. Four columns
+  // and eight rows at a time: eight independent sums in flight, which is what
+  // an in-order FPU (Cortex-M7) needs to hide the latency of its multiply-add.
+  std::size_t j = 0;
+  for (; j + 4U <= columns; j += 4U, w += 4U * rows) {
+    const float x0 = x[j], x1 = x[j + 1U], x2 = x[j + 2U], x3 = x[j + 3U];
+    const float *__restrict c0 = w;
+    const float *__restrict c1 = w + rows;
+    const float *__restrict c2 = w + 2U * rows;
+    const float *__restrict c3 = w + 3U * rows;
+    std::size_t i = 0;
+    for (; i + 8U <= rows; i += 8U) {
+      float a0 = out[i], a1 = out[i + 1U], a2 = out[i + 2U], a3 = out[i + 3U];
+      float a4 = out[i + 4U], a5 = out[i + 5U], a6 = out[i + 6U], a7 = out[i + 7U];
+      a0 += c0[i] * x0, a1 += c0[i + 1U] * x0, a2 += c0[i + 2U] * x0, a3 += c0[i + 3U] * x0;
+      a4 += c0[i + 4U] * x0, a5 += c0[i + 5U] * x0, a6 += c0[i + 6U] * x0, a7 += c0[i + 7U] * x0;
+      a0 += c1[i] * x1, a1 += c1[i + 1U] * x1, a2 += c1[i + 2U] * x1, a3 += c1[i + 3U] * x1;
+      a4 += c1[i + 4U] * x1, a5 += c1[i + 5U] * x1, a6 += c1[i + 6U] * x1, a7 += c1[i + 7U] * x1;
+      a0 += c2[i] * x2, a1 += c2[i + 1U] * x2, a2 += c2[i + 2U] * x2, a3 += c2[i + 3U] * x2;
+      a4 += c2[i + 4U] * x2, a5 += c2[i + 5U] * x2, a6 += c2[i + 6U] * x2, a7 += c2[i + 7U] * x2;
+      a0 += c3[i] * x3, a1 += c3[i + 1U] * x3, a2 += c3[i + 2U] * x3, a3 += c3[i + 3U] * x3;
+      a4 += c3[i + 4U] * x3, a5 += c3[i + 5U] * x3, a6 += c3[i + 6U] * x3, a7 += c3[i + 7U] * x3;
+      out[i] = a0, out[i + 1U] = a1, out[i + 2U] = a2, out[i + 3U] = a3;
+      out[i + 4U] = a4, out[i + 5U] = a5, out[i + 6U] = a6, out[i + 7U] = a7;
+    }
+    for (; i < rows; ++i) {
+      float a = out[i];
+      a += c0[i] * x0;
+      a += c1[i] * x1;
+      a += c2[i] * x2;
+      a += c3[i] * x3;
+      out[i] = a;
+    }
+  }
+  for (; j < columns; ++j, w += rows) {
+    const float xj = x[j];
+    for (std::size_t i = 0; i < rows; ++i) {
+      out[i] += w[i] * xj;
+    }
+  }
+}
+
 bool MlpPolicy::load(const std::string &path, std::string *error) {
-  std::ifstream in(path, std::ios::binary);
+#ifdef SANDRO_CONTROLLERS_NO_FILES
+  *error = "cannot open policy file '" + path + "': built without file access";
+  return false;
+#else
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
   if (!in) {
     *error = "cannot open policy file '" + path + "'";
     return false;
   }
-  char magic[8]{};
-  in.read(magic, sizeof(magic));
-  if (!in || std::memcmp(magic, "SNDRMLP1", sizeof(magic)) != 0) {
-    *error = "'" + path + "' is not a SNDRMLP1 policy file";
+  const auto size = static_cast<std::size_t>(in.tellg());
+  // Whole floats, so the weights are aligned; a stray tail is kept in the
+  // size and rejected below as trailing bytes.
+  std::vector<float> storage((size + sizeof(float) - 1) / sizeof(float));
+  in.seekg(0);
+  if (!in.read(reinterpret_cast<char *>(storage.data()), static_cast<std::streamsize>(size))) {
+    *error = "cannot read policy file '" + path + "'";
     return false;
   }
-  std::uint32_t layers{};
-  std::uint32_t inputs{};
-  if (!read(in, activation_) || !read(in, layers) || !read(in, inputs) ||
-      !read(in, observation_clip_) || !read(in, action_clip_) || activation_ > 2U ||
-      layers == 0U || layers > 16U || inputs == 0U || inputs > 4096U) {
-    *error = "'" + path + "': invalid header";
+  if (!load(reinterpret_cast<const std::uint8_t *>(storage.data()), size, path, error)) {
     return false;
   }
-  mean_.resize(inputs);
-  Eigen::VectorXf std(inputs);
-  if (!read_floats(in, mean_.data(), inputs) || !read_floats(in, std.data(), inputs) ||
-      (std.array() <= 0.0F).any()) {
-    *error = "'" + path + "': invalid normaliser";
-    return false;
-  }
-  inverse_std_ = std.cwiseInverse();
+  storage_ = std::move(storage);  // the heap block, and so the views, stay put
+  return true;
+#endif
+}
+
+bool MlpPolicy::load(const std::uint8_t *data, const std::size_t size, const std::string &name,
+                     std::string *error) {
   weights_.clear();
   biases_.clear();
   activations_.clear();
+  storage_.clear();
+  quantized_.clear();
+  activation_levels_ = 0;
+  activation_ranges_.clear();
+  if (data == nullptr || reinterpret_cast<std::uintptr_t>(data) % alignof(float) != 0U) {
+    *error = "'" + name + "': the policy image is missing or misaligned";
+    return false;
+  }
+  Image in{data, size};
+  if (size < 8U || std::memcmp(data, "SNDRMLP1", 8U) != 0) {
+    *error = "'" + name + "' is not a SNDRMLP1 policy file";
+    return false;
+  }
+  in.data += 8U;
+  in.left -= 8U;
+  std::uint32_t layers{};
+  std::uint32_t inputs{};
+  if (!in.read(activation_) || !in.read(layers) || !in.read(inputs) ||
+      !in.read(observation_clip_) || !in.read(action_clip_) || activation_ > 2U ||
+      layers == 0U || layers > 16U || inputs == 0U || inputs > 4096U) {
+    *error = "'" + name + "': invalid header";
+    return false;
+  }
+  const float *mean = in.floats(inputs);
+  const float *std = in.floats(inputs);
+  if (mean == nullptr || std == nullptr ||
+      (Eigen::Map<const Eigen::ArrayXf>(std, inputs) <= 0.0F).any()) {
+    *error = "'" + name + "': invalid normaliser";
+    return false;
+  }
+  mean_ = Eigen::Map<const Eigen::VectorXf>(mean, inputs);
+  inverse_std_ = Eigen::Map<const Eigen::VectorXf>(std, inputs).cwiseInverse();
   std::uint32_t previous = inputs;
   for (std::uint32_t i = 0; i < layers; ++i) {
     std::uint32_t in_size{};
     std::uint32_t out_size{};
-    if (!read(in, in_size) || !read(in, out_size) || in_size != previous ||
-        out_size == 0U || out_size > 4096U) {
-      *error = "'" + path + "': layer " + std::to_string(i) + " has the wrong shape";
+    if (!in.read(in_size) || !in.read(out_size) || in_size != previous || out_size == 0U ||
+        out_size > 4096U) {
+      *error = "'" + name + "': layer " + std::to_string(i) + " has the wrong shape";
+      weights_.clear();
+      biases_.clear();
       return false;
     }
     // The file holds W row-major as (in x out); the same bytes read
     // column-major are W transposed, (out x in).
-    Eigen::MatrixXf weight(out_size, in_size);
-    Eigen::VectorXf bias(out_size);
-    if (!read_floats(in, weight.data(), static_cast<std::size_t>(in_size) * out_size) ||
-        !read_floats(in, bias.data(), out_size)) {
-      *error = "'" + path + "': truncated at layer " + std::to_string(i);
+    const float *weight = in.floats(static_cast<std::size_t>(in_size) * out_size);
+    const float *bias = in.floats(out_size);
+    if (weight == nullptr || bias == nullptr) {
+      *error = "'" + name + "': truncated at layer " + std::to_string(i);
+      weights_.clear();
+      biases_.clear();
       return false;
     }
-    weights_.push_back(std::move(weight));
-    biases_.push_back(std::move(bias));
+    weights_.emplace_back(weight, out_size, in_size);
+    biases_.emplace_back(bias, out_size);
     activations_.emplace_back(out_size);
     previous = out_size;
   }
   activations_.emplace_back(inputs);
-  char extra{};
-  if (in.read(&extra, 1)) {
-    *error = "'" + path + "': trailing bytes";
+  if (in.left != 0U) {
+    *error = "'" + name + "': trailing bytes";
+    weights_.clear();
+    biases_.clear();
     return false;
   }
+  return true;
+}
+
+bool MlpPolicy::quantize(const MlpQuantization &q, std::string *error) {
+  const std::size_t layers = weights_.size();
+  if (layers == 0U) {
+    *error = "no policy is loaded";
+    return false;
+  }
+  if ((q.weight_bits != 0 && (q.weight_bits < 2 || q.weight_bits > 16)) ||
+      (q.activation_bits != 0 && (q.activation_bits < 2 || q.activation_bits > 16))) {
+    *error = "quantisation bits must be 0 (off) or 2 to 16";
+    return false;
+  }
+  if (q.activation_bits != 0) {
+    if (q.activation_ranges.size() != 2U * layers) {
+      *error = "quantisation needs " + std::to_string(2U * layers) +
+               " activation range values (low and high per layer), got " +
+               std::to_string(q.activation_ranges.size());
+      return false;
+    }
+    for (std::size_t i = 0; i < layers; ++i) {
+      const double low = q.activation_ranges[2U * i], high = q.activation_ranges[2U * i + 1U];
+      if (!std::isfinite(low) || !std::isfinite(high) || !(high > low)) {
+        *error = "quantisation: activation range " + std::to_string(i) + " is empty";
+        return false;
+      }
+    }
+  }
+  if (q.weight_bits != 0) {
+    std::size_t total = 0U;
+    for (const auto &w : weights_) {
+      total += static_cast<std::size_t>(w.size());
+    }
+    std::vector<float> rounded(total);
+    const double levels = static_cast<double>((1 << (q.weight_bits - 1)) - 1);
+    float *out = rounded.data();
+    for (std::size_t i = 0; i < layers; ++i) {
+      const auto &w = weights_[i];
+      Eigen::Map<Eigen::MatrixXf> target(out, w.rows(), w.cols());
+      const double layer_peak = w.cwiseAbs().maxCoeff();
+      for (Eigen::Index r = 0; r < w.rows(); ++r) {
+        const double peak = q.per_row ? static_cast<double>(w.row(r).cwiseAbs().maxCoeff())
+                                      : layer_peak;
+        const double scale = (peak > 0.0 ? peak : 1.0) / levels;
+        for (Eigen::Index col = 0; col < w.cols(); ++col) {
+          target(r, col) = static_cast<float>(std::nearbyint(w(r, col) / scale) * scale);
+        }
+      }
+      new (&weights_[i]) Eigen::Map<const Eigen::MatrixXf>(out, w.rows(), w.cols());
+      out += target.size();
+    }
+    quantized_ = std::move(rounded);  // the heap block, and so the views, stay put
+  }
+  activation_levels_ = q.activation_bits != 0 ? (1 << q.activation_bits) - 1 : 0;
+  activation_ranges_.assign(q.activation_ranges.begin(), q.activation_ranges.end());
   return true;
 }
 
@@ -112,14 +273,40 @@ const Eigen::VectorXf &MlpPolicy::run(const Eigen::VectorXf &observation) {
               .cwiseMax(-observation_clip_)
               .cwiseMin(observation_clip_);
   const Eigen::VectorXf *x = &input;
+  // The layer about to be read, put on its grid (quantize()).
+  const auto on_grid = [this](Eigen::VectorXf &values, const std::size_t layer) {
+    const float low = activation_ranges_[2U * layer], high = activation_ranges_[2U * layer + 1U];
+    const float step = (high - low) / static_cast<float>(activation_levels_);
+    for (Eigen::Index k = 0; k < values.size(); ++k) {
+      const float v = std::min(std::max(values[k], low), high);
+      values[k] = low + std::nearbyint((v - low) / step) * step;
+    }
+  };
+  if (activation_levels_ != 0) {
+    on_grid(input, 0U);
+  }
   for (std::size_t i = 0; i < weights_.size(); ++i) {
     Eigen::VectorXf &y = activations_[i];
+#ifdef SANDRO_CONTROLLERS_COLUMN_KERNEL
+    affine_by_columns(weights_[i].data(), biases_[i].data(), x->data(), y.data(),
+                      static_cast<std::size_t>(y.size()), static_cast<std::size_t>(x->size()));
+#else
     y.noalias() = weights_[i] * *x;
     y += biases_[i];
+#endif
     if (i + 1 < weights_.size()) {
       switch (activation_) {
       case 0U:
+#ifdef SANDRO_CONTROLLERS_COLUMN_KERNEL
+        // The exponential only where it is used: select() evaluates it everywhere.
+        for (Eigen::Index k = 0; k < y.size(); ++k) {
+          if (!(y[k] > 0.0F)) {
+            y[k] = std::exp(y[k]) - 1.0F;
+          }
+        }
+#else
         y = (y.array() > 0.0F).select(y, y.array().exp() - 1.0F);
+#endif
         break;
       case 1U:
         y = y.array().tanh();
@@ -127,6 +314,9 @@ const Eigen::VectorXf &MlpPolicy::run(const Eigen::VectorXf &observation) {
       default:
         y = y.cwiseMax(0.0F);
         break;
+      }
+      if (activation_levels_ != 0) {
+        on_grid(y, i + 1U);
       }
     }
     x = &y;
@@ -173,7 +363,12 @@ bool RlPolicyCore::configure(const RlPolicySettings &settings, const int update_
              " Hz) must be a whole multiple of the policy rate";
     return false;
   }
-  if (!policy_.load(s.policy_file, error)) {
+  if (s.policy_data != nullptr
+          ? !policy_.load(s.policy_data, s.policy_size, "policy image", error)
+          : !policy_.load(s.policy_file, error)) {
+    return false;
+  }
+  if (s.quantization.active() && !policy_.quantize(s.quantization, error)) {
     return false;
   }
   frame_size_ = kFrameWithoutCommand + s.command_size + s.jump_size + s.profile_size;

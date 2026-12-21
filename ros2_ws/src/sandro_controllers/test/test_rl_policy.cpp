@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include "sandro_controllers/rl_policy_core.hpp"
 
@@ -88,6 +91,109 @@ TEST(RlPolicy, ActorMatchesOnnxReference) {
       }
     }
   }
+}
+
+// A policy image used in place (the microcontroller's flash) gives the very
+// actions of the same file loaded from disk, also through the core's settings.
+TEST(RlPolicy, AnImageInMemoryMatchesTheFile) {
+  const std::string path = kSource + "/policies/agile_step.bin";
+  std::ifstream file(path, std::ios::binary);
+  const std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  std::vector<float> image(bytes.size() / sizeof(float) + 1U);
+  std::memcpy(image.data(), bytes.data(), bytes.size());
+  const auto *data = reinterpret_cast<const std::uint8_t *>(image.data());
+
+  sc::MlpPolicy from_file, in_place;
+  std::string error;
+  ASSERT_TRUE(from_file.load(path, &error)) << error;
+  ASSERT_TRUE(in_place.load(data, bytes.size(), "image", &error)) << error;
+  Eigen::VectorXf obs = Eigen::VectorXf::LinSpaced(
+      static_cast<Eigen::Index>(from_file.input_size()), -1.0F, 1.0F);
+  EXPECT_EQ(from_file.run(obs), in_place.run(obs));
+
+  EXPECT_FALSE(in_place.load(data, bytes.size() - 4U, "image", &error));
+  EXPECT_FALSE(in_place.load(data, bytes.size() + 1U, "image", &error));
+  EXPECT_FALSE(in_place.load(data + 1, bytes.size() - 1U, "image", &error));
+  EXPECT_EQ(in_place.output_size(), 0U);
+
+  sc::RlPolicySettings s = step_settings();
+  s.policy_file.clear();
+  s.policy_data = data;
+  s.policy_size = bytes.size();
+  sc::RlPolicyCore core;
+  ASSERT_TRUE(core.configure(s, 300, &error)) << error;
+  EXPECT_EQ(core.frame_size(), 60);
+}
+
+// The microcontroller's product agrees with Eigen's, whatever is left over
+// after the columns taken four at a time.
+TEST(RlPolicy, AffineByColumnsMatchesEigen) {
+  for (const int columns : {1, 3, 4, 7, 100}) {
+    const Eigen::MatrixXf w = Eigen::MatrixXf::Random(37, columns);
+    const Eigen::VectorXf b = Eigen::VectorXf::Random(37);
+    const Eigen::VectorXf x = Eigen::VectorXf::Random(columns);
+    Eigen::VectorXf y(37);
+    sc::affine_by_columns(w.data(), b.data(), x.data(), y.data(), 37U,
+                          static_cast<std::size_t>(columns));
+    EXPECT_TRUE(y.isApprox(w * x + b, 1e-5F)) << columns;
+  }
+}
+
+// Quantised inference (MlpQuantization): fine grids barely move the action,
+// coarse ones move it more, and what does not fit the policy is refused.
+TEST(RlPolicy, QuantisationMovesTheActionByItsGrid) {
+  const std::string path = kSource + "/policies/flat_level.bin";
+  sc::MlpPolicy exact;
+  std::string error;
+  ASSERT_TRUE(exact.load(path, &error)) << error;
+  const Eigen::VectorXf obs = Eigen::VectorXf::LinSpaced(100, -1.0F, 1.0F);
+  const Eigen::VectorXf reference = exact.run(obs);
+  const std::vector<double> ranges{-10.0, 10.0, -1.0, 20.0, -1.0, 20.0, -1.0, 20.0};
+
+  const auto error_of = [&](const sc::MlpQuantization &q) {
+    sc::MlpPolicy policy;
+    std::string message;
+    EXPECT_TRUE(policy.load(path, &message)) << message;
+    EXPECT_TRUE(policy.quantize(q, &message)) << message;
+    return (policy.run(obs) - reference).cwiseAbs().maxCoeff();
+  };
+  sc::MlpQuantization q;
+  q.weight_bits = 16;
+  const float w16 = error_of(q);
+  q.weight_bits = 6;
+  const float w6 = error_of(q);
+  q.per_row = true;
+  const float w6_per_row = error_of(q);
+  EXPECT_GT(w16, 0.0F);
+  EXPECT_LT(w16, 1e-3F);
+  EXPECT_GT(w6, 10.0F * w16);
+  EXPECT_LT(w6_per_row, 0.3F);
+
+  q = sc::MlpQuantization{};
+  q.activation_bits = 16;
+  q.activation_ranges = ranges;
+  EXPECT_LT(error_of(q), 1e-2F);
+  q.activation_bits = 4;
+  EXPECT_GT(error_of(q), 1e-3F);
+
+  sc::MlpPolicy policy;
+  ASSERT_TRUE(policy.load(path, &error)) << error;
+  q.activation_ranges.pop_back();
+  EXPECT_FALSE(policy.quantize(q, &error));
+  q.activation_ranges = ranges;
+  q.activation_ranges[1] = -10.0;  // empty range
+  EXPECT_FALSE(policy.quantize(q, &error));
+  q = sc::MlpQuantization{};
+  q.weight_bits = 1;
+  EXPECT_FALSE(policy.quantize(q, &error));
+  EXPECT_EQ(policy.run(obs), reference);  // refused: still the exported policy
+
+  sc::RlPolicySettings s = flat_settings();
+  s.quantization.weight_bits = 8;
+  sc::RlPolicyCore core;
+  EXPECT_TRUE(core.configure(s, 300, &error)) << error;
+  s.quantization.activation_bits = 8;  // without ranges
+  EXPECT_FALSE(core.configure(s, 300, &error));
 }
 
 TEST(RlPolicy, RejectsMismatchedSettings) {

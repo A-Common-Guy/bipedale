@@ -64,6 +64,16 @@ rl_flat_level:
   ros__parameters:
     observation:
       imu_offset_rad: 0.016
+    # Test of quantised inference (the microcontroller's, firmware/README.md):
+    # weight_bits and activation_bits 0 run the policy as exported. Set them,
+    # launch again, and the controller logs QUANTISED POLICY when it loads.
+    # The ranges are each layer's input in the simulation runs of
+    # sandro_rl/scripts/quantization_study.py, where the results are too.
+    quantization:
+      weight_bits: 0        # 16 or 8
+      per_row: false
+      activation_bits: 0    # 16 or 8; 0 keeps the layers float
+      activation_ranges: [-5.71, 3.85, -0.98, 4.02, -1.0, 6.66, -1.0, 13.86]
 rl_flat_level_fast:
   ros__parameters:
     observation:
@@ -116,6 +126,12 @@ rl_agile_step_v2:
   ros__parameters:
     observation:
       imu_offset_rad: 0.016
+    # Quantised inference test, off: see rl_flat_level.
+    quantization:
+      weight_bits: 0        # 16 or 8
+      per_row: false
+      activation_bits: 0    # 16 or 8; 0 keeps the layers float
+      activation_ranges: [-6.55, 8.25, -1.0, 12.88, -1.0, 21.58, -1.0, 18.45]
 rl_stand_up:
   ros__parameters:
     observation:
@@ -229,6 +245,12 @@ rl_agile_terrain_v8:
       imu_offset_rad: 0.016
     action:
       wheel_differential_filter_hz: 3.0
+    # Quantised inference test, off: see rl_flat_level.
+    quantization:
+      weight_bits: 0        # 16 or 8
+      per_row: false
+      activation_bits: 0    # 16 or 8; 0 keeps the layers float
+      activation_ranges: [-8.08, 10.0, -1.0, 5.05, -1.0, 8.59, -1.0, 14.44]
 # The everyday policy on the model of 2026-12-17 (wheel_v2; sandro_rl/docs/DESIGN.md
 # section 33): v7 with a quieter loop and its cruise held to about 0.78 m/s at full
 # stick, wheels side by side, standing level. No shove fall at full stick under the

@@ -214,6 +214,17 @@ void RlPolicyController::declare_parameters() {
   node->declare_parameter("legs.base_m", geometry.base, read_only("Five-bar pivot spacing."));
   node->declare_parameter("legs.upper_m", geometry.upper, read_only("Five-bar upper link."));
   node->declare_parameter("legs.lower_m", geometry.lower, read_only("Five-bar lower link."));
+  node->declare_parameter("quantization.weight_bits", 0,
+                          read_only("Test: the policy's weights rounded to this many bits "
+                                    "(2 to 16); 0 runs the policy as exported."));
+  node->declare_parameter("quantization.per_row", false,
+                          read_only("Test: one weight scale per output row instead of per layer."));
+  node->declare_parameter("quantization.activation_bits", 0,
+                          read_only("Test: every layer's input rounded to this many bits "
+                                    "(2 to 16) over quantization.activation_ranges; 0: float."));
+  node->declare_parameter("quantization.activation_ranges", std::vector<double>{},
+                          read_only("Low and high of each layer's input, in layer order "
+                                    "(sandro_rl/scripts/quantization_study.py)."));
   const RlPolicySettings defaults;
   for (const auto &entry : double_parameters()) {
     const bool live = std::string(entry.name) == kDifferentialFilterParameter;
@@ -260,6 +271,13 @@ bool RlPolicyController::read_settings(RlPolicySettings &s, std::string *error) 
   s.leg_geometry.base = node->get_parameter("legs.base_m").as_double();
   s.leg_geometry.upper = node->get_parameter("legs.upper_m").as_double();
   s.leg_geometry.lower = node->get_parameter("legs.lower_m").as_double();
+  s.quantization.weight_bits =
+      static_cast<int>(node->get_parameter("quantization.weight_bits").as_int());
+  s.quantization.per_row = node->get_parameter("quantization.per_row").as_bool();
+  s.quantization.activation_bits =
+      static_cast<int>(node->get_parameter("quantization.activation_bits").as_int());
+  s.quantization.activation_ranges =
+      node->get_parameter("quantization.activation_ranges").as_double_array();
   const auto file = node->get_parameter("policy_file").as_string();
   if (file.empty()) {
     *error = "policy_file is not set";
@@ -337,6 +355,14 @@ RlPolicyController::on_configure(const rclcpp_lifecycle::State &) {
               settings.forward_m_s, settings.yaw_rad_s, settings.height_min_m,
               settings.height_max_m, settings.roll_rad, settings.imu_offset_rad,
               node->get_parameter("policy_fingerprint").as_string().c_str());
+
+  if (settings.quantization.active()) {
+    RCLCPP_WARN(node->get_logger(),
+                "QUANTISED POLICY (test): weights %d bits%s, layer inputs %d bits (0: as exported)",
+                settings.quantization.weight_bits,
+                settings.quantization.per_row ? " per row" : " per layer",
+                settings.quantization.activation_bits);
+  }
 
   command_.writeFromNonRT(StampedCommand{});
   command_subscription_ = node->create_subscription<geometry_msgs::msg::TwistStamped>(
