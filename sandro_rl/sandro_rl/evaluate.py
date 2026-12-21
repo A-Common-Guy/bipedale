@@ -292,6 +292,8 @@ EXTRA_SCENARIOS = {
     "three": ["2,0,0", "10,0.5,0", "2,0,0", "3,-0.4,0", "2,0,0"],
     # For `--course steps`: straight over the four planks and onto the curb.
     "steps": ["2,0,0", "14,0.5,0", "3,0,0"],
+    # For the terrain courses (field.COURSES): 0.5 m/s for 24 s, past their end at 8 m.
+    "terrain": ["2,0,0", "24,0.5,0", "3,0,0"],
     # Fields: duration, forward, yaw, height rate, roll. Roll is feasible up
     # to +-0.3 rad only near mid height (0.13 m), so the rolls happen there.
     "expressive": ["2,0,0", "3,0,0,-0.013,0", "3,0,0,0,0.3", "3,0,0,0,-0.3", "2,0,0,0,0",
@@ -519,6 +521,9 @@ AVOID_COURSES = {
 }
 
 
+# One strip per terrain type and a mixed one (field.py), for scenario `terrain`.
+TERRAIN_COURSES = ("rough", "slope", "side_slope", "humps", "curbs", "stairs", "gaps", "debris", "friction", "mixed")
+
 GROUND_GROUPS = np.array([1, 0, 0, 0, 0, 0], dtype=np.uint8)   # floor and course geoms only
 
 
@@ -542,7 +547,10 @@ def _rise_ahead(m, d, spec, imu_site, ahead=(0.1, 0.2, 0.3, 0.4)) -> float:
 
 def course_model(spec: RobotSpec, layout: str = "planks", leg_boxes: bool = False) -> mujoco.MjModel:
     """The course compiled in place (static geoms collide only where compiled)."""
-    from . import terrain
+    from . import field, terrain
+
+    if layout in field.COURSES:
+        return field.course_model(spec, layout, leg_boxes)
 
     planks, hill_cfg = COURSES[layout]
     d = mujoco.MjData(spec.model)
@@ -776,6 +784,10 @@ def run(policy_dir: Path, scenario: str, sim: dict[str, str], output: Path,
         m = (course_model(spec, "planks" if course is True else course, leg_boxes) if course
              else terrain.build(spec, {}, leg_boxes=True, leg_hulls=leg_hulls) if leg_boxes
              else mujoco.MjModel.from_xml_path(str(spec.scene)))
+    if os.environ.get("SANDRO_MULTICCD") == "0":
+        # SANDRO_MULTICCD=0 (any run script): MuJoCo's multi-contact CCD off, which gives a tyre
+        # on a box's edge the normal of the geometry instead of a horizontal one (terrain.single_contacts).
+        terrain.single_contacts(m)
     if outline:
         for g in range(m.ngeom):
             if (m.geom(g).name or "").endswith("_link_box"):
@@ -1411,7 +1423,7 @@ def main() -> int:
     parser.add_argument("--sim", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("--output")
     parser.add_argument("--video")
-    parser.add_argument("--course", nargs="?", const="planks", choices=sorted(COURSES) + sorted(AVOID_COURSES),
+    parser.add_argument("--course", nargs="?", const="planks", choices=sorted(COURSES) + sorted(AVOID_COURSES) + sorted(TERRAIN_COURSES),
                         help="an obstacle course along the start heading (default planks: "
                              f"{COURSE} and a hill {COURSE_HILL}); see COURSES. Goal policies take an "
                              "AVOID_COURSES layout (default slalom)")
