@@ -1,0 +1,56 @@
+# PROPOSED, NOT TRAINED. The everyday policy on a terrain field (field.py, docs/DESIGN.md
+# 37): agile_terrain_v9 fine-tuned on tiles of rough ground, slopes and valleys (their faces
+# are also side slopes), humps, curbs, stairs, gaps, debris, friction patches and a mix, six
+# levels each, instead of v9's 12 planks and 4 hills on a flat floor. Otherwise v9's recipe:
+# the pushes, the limiter, the 0.95 m/s rim speed, the loop margin.
+#   - The level curriculum (field.curriculum): a world keeps its terrain type and moves up a
+#     level when its robot stayed up and covered 70 % of the distance its forward command
+#     asked for, down when it fell or covered under 35 % (v9 drives about 85 % of a command
+#     on a flat floor, so 80 % would promote on a coin's toss). Worlds start on levels 0 to
+#     3: v9 already crosses 2 cm planks and 10 cm hills, and a fall demotes within the episode.
+#   - episode_s 10 (v9: 20): a level moves once per episode and 24 steps are 0.24 s, so 1500
+#     iterations are 36 episodes of 10 s against 18 of 20 s; five promotions take 210.
+#   - The critic alone sees the ground 15 cm behind to 40 cm ahead of each wheel
+#     (observation.critic_scan); the actor is blind as v9 is, and v9's checkpoint resumes
+#     into the wider critic with zero weights on the new inputs (train.widen_for_profile).
+#   - Contact buffers 32 / 256 per world (v9: 24 / 192): a tyre on the height field has up
+#     to four contacts. Check the first iterations for overflow warnings on the GPU.
+#   - terrain.multiccd false: a tyre on a box's edge gets the contact normal of the geometry;
+#     with MuJoCo 3.16's default it is horizontal, on the CPU and in Warp (terrain.py,
+#     single_contacts). The baseline differs with it, so compare under the same setting:
+#     scripts/terrain_runs.py --single-contacts.
+# Ranges are field.DEFAULTS: what a tyre of 6.7 cm can be asked to roll over. With their wheels
+# side by side v6, v9 and v9s fall at the terrain courses' 3 cm curbs and stairs (DESIGN.md
+# 37), so the curbs' and stairs' upper levels are where this policy should learn to stop
+# upright, not to climb: agile_terrain_v12ts.yaml (the split) and v12tc.yaml (the reflex)
+# are the ones to climb with.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v12t.yaml --resume policies/agile_terrain_v9 --out runs/agile_v12t_a
+#     scripts/screen_checkpoints.sh runs/agile_v12t_a 600 900 1200 1500
+#     uv run python scripts/terrain_runs.py --single-contacts policies/agile_terrain_v9 runs/agile_v12t_a
+inherit: agile_terrain_v9.yaml
+
+env:
+  episode_s: 10.0
+  naconmax_per_env: 32
+  njmax_per_env: 256
+
+  terrain:
+    _replace: true
+    type: field
+    friction: 0.8
+    multiccd: false             # a tyre on a box's edge gets the geometry's normal (terrain.single_contacts)
+    field:
+      tile_m: 6.0
+      cell_m: 0.05
+      levels: 6
+      types: [flat, rough, slope, valley, humps, curbs, stairs, gaps, debris, friction, mixed]
+      curriculum: {start_level: [0, 3], promote: 0.7, demote: 0.35, min_command_m: 1.5}
+
+  observation:
+    critic_scan: {ahead_m: [-0.15, -0.07, 0.07, 0.15, 0.25, 0.4]}
+
+train:
+  iterations: 1500
+  learning_rate: 1.0e-4
+  desired_kl: 0.008

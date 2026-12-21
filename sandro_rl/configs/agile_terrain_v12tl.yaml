@@ -1,0 +1,14 @@
+# PROPOSED, NOT TRAINED. agile_terrain_v12t.yaml with the Lipschitz term on the rate
+# channels (train.lipschitz, DESIGN.md 35) at 0.001. Rough ground and edges put broadband
+# noise on the gyro and the wheel speeds, the channels a terrain fine-tune is most likely
+# to raise its gain on; the term holds that gain down. 0.001 and not section 35's 0.003:
+# at 0.003 every checkpoint fell to the shoves with the limiter at 17.5 rad/s, at 0.001 the
+# falls followed the cruise as v9's do.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v12tl.yaml --resume policies/agile_terrain_v9 --out runs/agile_v12tl_a
+inherit: agile_terrain_v12t.yaml
+
+train:
+  lipschitz:
+    coef: 0.001
+    weights: {default: 0.0, gyro: 1.0, leg_vel: 1.0, wheel_vel: 1.0}

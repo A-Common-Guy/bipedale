@@ -145,6 +145,8 @@ class PPO:
     # ------------------------------------------------------------ environment
     def make_env_fns(self, model, in_axes, model_params):
         env = self.env
+        if getattr(env, "field_curriculum", None):
+            return self._field_env_fns(model, in_axes, model_params)
         v_step = jax.vmap(env.step, in_axes=(in_axes, 0, 0, 0))
         v_reset = jax.vmap(env.reset, in_axes=(in_axes, 0, 0))
 
@@ -155,6 +157,42 @@ class PPO:
         def autoreset_step(state, action, key):
             nxt = v_step(model, state, action, model_params)
             fresh = v_reset(model, jax.random.split(key, action.shape[0]), model_params)
+            done = nxt.done > 0
+
+            def pick(a, b):
+                if a.ndim == 0 or a.shape[0] != done.shape[0]:
+                    return b   # unbatched (e.g. empty) fields
+                d = done.reshape(done.shape + (1,) * (a.ndim - 1))
+                return jp.where(d, a, b)
+
+            return nxt.replace(data=jax.tree.map(pick, fresh.data, nxt.data),
+                               obs=jax.tree.map(pick, fresh.obs, nxt.obs),
+                               info=jax.tree.map(pick, fresh.info, nxt.info))
+
+        return reset, autoreset_step
+
+    def _field_env_fns(self, model, in_axes, model_params):
+        """make_env_fns for a terrain field with the level curriculum (field.py): a world
+        keeps its type row (worlds are dealt over the rows in turn) and its level moves with
+        how its episodes end."""
+        env = self.env
+        field = env.terrain
+        n = model_params.shape[0]
+        rows = jp.arange(n) % field.n_rows
+        v_step = jax.vmap(env.step, in_axes=(in_axes, 0, 0, 0))
+        v_reset = jax.vmap(lambda m, k, p, tile: env.reset(m, k, p, True, tile), in_axes=(in_axes, 0, 0, 0))
+
+        def reset(rng):
+            k_env, k_level = jax.random.split(rng)
+            tiles = {"row": rows, "level": field.start_levels(k_level, n)}
+            return v_reset(model, jax.random.split(k_env, n), model_params, tiles)
+
+        def autoreset_step(state, action, key):
+            nxt = v_step(model, state, action, model_params)
+            k_env, k_level = jax.random.split(key)
+            levels = jax.vmap(field.next_level)(nxt.info["tile_level"], nxt.info["tile_asked"], nxt.info["tile_covered"],
+                                                nxt.terminated, jax.random.split(k_level, n))
+            fresh = v_reset(model, jax.random.split(k_env, n), model_params, {"row": rows, "level": levels})
             done = nxt.done > 0
 
             def pick(a, b):

@@ -1,0 +1,35 @@
+# PROPOSED, NOT TRAINED. The edge reflex (commands.split.reflex, DESIGN.md 36) on the
+# terrain field: agile_terrain_v10cs.yaml's reflex and recipe, the field instead of its 24
+# planks. The reflex is what lets a policy with the stick centred meet a curb square, and
+# section 36 left it without a recipe (9 of 17 checkpoints good at 0.5 m/s): curbs and
+# stairs at six levels with a curriculum are a graded version of its one plank height.
+# Resume from the checkpoint section 36 kept.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v12tc.yaml --resume runs/agile_v10cs_b_ck600 --out runs/agile_v12tc_a
+inherit: agile_terrain_v10cs.yaml
+
+env:
+  episode_s: 10.0
+  naconmax_per_env: 32
+  njmax_per_env: 256
+
+  terrain:
+    _replace: true
+    type: field
+    friction: 0.8
+    multiccd: false             # a tyre on a box's edge gets the geometry's normal (terrain.single_contacts)
+    field:
+      tile_m: 6.0
+      cell_m: 0.05
+      levels: 6
+      # Two rows of curbs and of stairs: twice the worlds on what the reflex is for.
+      types: [flat, rough, slope, valley, humps, curbs, curbs, stairs, stairs, gaps, debris, friction, mixed]
+      curriculum: {start_level: [0, 3], promote: 0.7, demote: 0.35, min_command_m: 1.5}
+
+  observation:
+    critic_scan: {ahead_m: [-0.15, -0.07, 0.07, 0.15, 0.25, 0.4]}
+
+train:
+  iterations: 1500
+  learning_rate: 1.0e-4
+  desired_kl: 0.008

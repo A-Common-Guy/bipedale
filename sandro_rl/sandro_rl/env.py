@@ -294,6 +294,15 @@ class SandroEnv:
         self.hull_half = jp.asarray((cfg.get("avoidance") or {}).get("hull_half_m", [0.125, 0.17]),
                                     dtype=jp.float32)
         self.has_pillars = any(b["kind"] == "pillar" for b in terrain.boxes(cfg.get("terrain", {})))
+        # Optional: a terrain field (terrain.type: field, field.py) instead of the flat floor.
+        self.is_field = cfg.get("terrain", {}).get("type", "flat") == "field"
+        if self.is_field and (self.impl != "warp" or self.has_goal or self.n_rays):
+            raise ValueError("a terrain field needs env.impl warp (MJX's JAX backend does not collide the "
+                             "tyres with a height field) and has no goals and no range scanner")
+        # Optional, for the critic alone (observation.critic_scan.ahead_m): the ground's height
+        # at these distances ahead of each wheel (negative: behind), above the ground under it.
+        self.scan = jp.asarray((cfg["observation"].get("critic_scan") or {}).get("ahead_m", []), dtype=jp.float32)
+        self.n_scan = 2 * int(self.scan.shape[0])
         p = cfg["pushes"]
         self.push_dim = 5 if ("vertical_force_n" in p or "torque_nm" in p) else 2
 
@@ -314,11 +323,25 @@ class SandroEnv:
         self.critic_obs_size = self.critic_layout.size
         self.action_perm = s.mirror_perm
         self.payload_body = mujoco.mj_name2id(s.model, mujoco.mjtObj.mjOBJ_BODY, "identified_payload")
-        self.terrain = terrain.Terrain(self.spec, cfg.get("terrain", {}))
+        if self.is_field:
+            from . import field
+            self.terrain = field.Field(self.spec, cfg["terrain"])
+        else:
+            self.terrain = terrain.Terrain(self.spec, cfg.get("terrain", {}))
+        # The level curriculum of a field (field.Field.next_level), run by the agent's
+        # auto-reset; None for every other terrain.
+        self.field_curriculum = self.terrain.curriculum if self.is_field else None
         d = mujoco.MjData(s.model)
         d.qpos[:] = s.stand_qpos
         mujoco.mj_kinematics(s.model, d)
         self.stand_axle = d.xanchor[s.wheel_joint_ids].mean(axis=0)
+        # Where the stand pose's tyres meet the ground, from the axle midpoint: under each
+        # axle and a third of a radius before and behind it (a field's start height).
+        ahead = (d.site_xmat[s.imu_site].reshape(3, 3) @ np.asarray(self.body_from_imu))[:2, 0]
+        ahead = ahead / np.linalg.norm(ahead)
+        self.stand_contacts = jp.asarray(np.concatenate(
+            [d.xanchor[s.wheel_joint_ids][:, :2] - self.stand_axle[:2] + shift * self.wheel_radius * ahead
+             for shift in (-0.33, 0.0, 0.33)]), dtype=jp.float32)
         self.stand_imu_height = float(d.site_xpos[s.imu_site][2])
         # Optional switched-off starts (stand-up task): limp rest poses from fallen.py.
         self.fallen = cfg["init"].get("fallen") or {}
@@ -371,6 +394,7 @@ class SandroEnv:
             # Right track, left track, and their known flags: the tracks swap.
             "profile": (swap_tracks(4, [1, 0, 3, 2]), np.ones(size)),
             "true_profile": (swap_tracks(2, [1, 0]), np.ones(size)),
+            "terrain_scan": (swap_tracks(2, [1, 0]), np.ones(size)),
             "rays": (np.arange(size)[::-1], np.ones(size)),
             "true_rays": (np.arange(size)[::-1], np.ones(size)),
             "clearance": (np.arange(1), np.ones(1)),
@@ -427,6 +451,8 @@ class SandroEnv:
             comps.append(("true_profile", self.n_profile // 2))
         if self.has_gait:
             comps.append(("tyre_force", 2))      # privileged: the tyres' normal forces
+        if self.n_scan:
+            comps.append(("terrain_scan", self.n_scan))
         return self._layout(comps)
 
     def blind_indices(self):
@@ -437,7 +463,7 @@ class SandroEnv:
         def keep(layout, repeat):
             offsets = np.concatenate([[0], np.cumsum(layout.sizes)])
             frame = np.concatenate([np.arange(offsets[i], offsets[i + 1]) for i, name in enumerate(layout.names)
-                                    if name not in ("profile", "true_profile", "clearance", "gait", "tyre_force")])
+                                    if name not in ("profile", "true_profile", "clearance", "gait", "tyre_force", "terrain_scan")])
             return np.concatenate([frame + k * layout.size for k in range(repeat)])
         return keep(self.actor_layout, self.history), keep(self.critic_layout, 1)
 
@@ -460,6 +486,8 @@ class SandroEnv:
                     var[offsets[i]:offsets[i + 1]] = 0.25
                 elif name == "tyre_force":
                     mean[offsets[i]:offsets[i + 1]], var[offsets[i]:offsets[i + 1]] = 0.5, 0.25
+                elif name == "terrain_scan":
+                    var[offsets[i]:offsets[i + 1]] = (0.02 * 20.0) ** 2
             return np.tile(mean, repeat), np.tile(var, repeat)
         return stats(self.actor_layout, self.history), stats(self.critic_layout, 1)
 
@@ -1051,6 +1079,11 @@ class SandroEnv:
             extra["tyre_force"] = data.sensordata[self.tyre_force_index]
             extra["wheel_ground"] = ground[:2]
             extra["wheel_along"] = anchors @ heading      # each axle along the heading, m
+        if self.n_scan:
+            extra["scan"] = self._profile_heights(data, 0.0, self.scan)
+        if self.is_field:
+            # On the tyre's arc, not under the axle alone: a tyre on an edge is on the ground.
+            clearance = self.terrain.tyre_clearance(anchors, heading, self.wheel_radius, data)
         if self.guard:
             # The nearest floor ahead of either wheel that is too tall to drive over.
             line = self._profile_heights(data, 0.0, self.guard_line).reshape(2, -1)
@@ -1106,11 +1139,15 @@ class SandroEnv:
                                                         jp)[: self.n_profile // 2]
         if self.has_gait:
             parts["tyre_force"] = jp.clip(truth["tyre_force"] / self.weight_n, 0.0, 3.0)
+        if self.n_scan:
+            parts["terrain_scan"] = jp.clip(truth["scan"], -0.1, 0.1) * 20.0
         return jp.concatenate([parts[n] for n in self.critic_layout.names])
 
     # ------------------------------------------------------------ API
     def reset(self, model: mjx.Model, rng: jax.Array, model_params: jax.Array,
-              randomize: bool = True) -> State:
+              randomize: bool = True, tile: dict | None = None) -> State:
+        """`tile`: {row, level} of a terrain field's tile to start on (the level curriculum's,
+        ppo.make_env_fns); without it a field draws one."""
         k = jax.random.split(rng, 10)
         init = self.cfg["init"]
         # MuJoCo Warp sizes the contact buffer for the whole batch.
@@ -1130,11 +1167,25 @@ class SandroEnv:
             off = jax.random.uniform(kf[1]) < self.fallen["fraction"]
             qpos = jp.where(off, self._rotate_base(self.fallen_states[pick], jp.zeros(2), yaw), qpos)
             qvel = jp.where(off, 0.0, qvel)
-        data = data.replace(qpos=qpos, qvel=qvel, ctrl=jp.zeros(self.mj_model.nu))
-        pos, quat = self.terrain.layout(k[3])
-        if self.has_goal:
-            pos, goal = self._goal_course(jax.random.fold_in(k[3], 1), data, pos, quat, yaw)
-        data = self.terrain.apply(data, pos, quat)
+        if self.is_field:
+            # On the tile's centre (within 0.3 m), standing on what is there: the kit is laid
+            # out first and the robot set on the highest ground under its tyres.
+            kt = jax.random.split(jax.random.fold_in(k[3], 7), 2)
+            tile = self.terrain.state(kt[0], tile)
+            pos, quat = self.terrain.layout(k[3], tile)
+            data = self.terrain.apply(data, pos, quat)
+            start = tile["origin"] + jax.random.uniform(kt[1], (2,), minval=-0.3, maxval=0.3)
+            turn = jp.array([[jp.cos(yaw), -jp.sin(yaw)], [jp.sin(yaw), jp.cos(yaw)]])
+            under = start + self.stand_axle[:2] + self.stand_contacts @ turn.T
+            ground = jp.max(self.terrain.ground_height(jp.concatenate([under, jp.zeros((under.shape[0], 1))], -1), data))
+            qpos = qpos.at[0:3].add(jp.concatenate([start, ground[None]]))
+            data = data.replace(qpos=qpos, qvel=qvel, ctrl=jp.zeros(self.mj_model.nu))
+        else:
+            data = data.replace(qpos=qpos, qvel=qvel, ctrl=jp.zeros(self.mj_model.nu))
+            pos, quat = self.terrain.layout(k[3])
+            if self.has_goal:
+                pos, goal = self._goal_course(jax.random.fold_in(k[3], 1), data, pos, quat, yaw)
+            data = self.terrain.apply(data, pos, quat)
         data = mjx.forward(model, data)
         params = self._sample_episode_params(k[5], randomize)
         h0 = jp.clip(jp.mean(kinematics.leg_state(qpos[self.qadr][self.leg_idx], self.geometry,
@@ -1161,6 +1212,11 @@ class SandroEnv:
                     * self.envelope.rated_nm ** 2,
             "obs_history": jp.zeros((self.history_frames, self.actor_layout.size)),
         }
+        if self.is_field:
+            # The tile, and for the level curriculum the distance the forward command has
+            # asked for and the part of it the robot has covered.
+            info.update({"tile_row": tile["row"], "tile_level": tile["level"],
+                         "tile_asked": jp.float32(0.0), "tile_covered": jp.float32(0.0)})
         if self.wave:
             info["split_wave"] = self._sample_split_wave(jax.random.fold_in(k[9], 5))
         if self.reflex is not None:
@@ -1516,6 +1572,14 @@ class SandroEnv:
                      else jp.float32(0))
         reward, terms = self._reward(truth, info, action, prev_action, info["last_action2"], taus, terminated)
         timeout = info["step"] >= self.episode_steps
+        if self.is_field:
+            # Along the command's sign, no more than asked: overshoot and drift do not count.
+            sign = jp.sign(v_ref)
+            info["tile_asked"] = info["tile_asked"] + jp.abs(v_ref) * self.dt
+            info["tile_covered"] = info["tile_covered"] + jp.clip(sign * truth["forward_speed"], 0.0,
+                                                                  jp.abs(v_ref)) * self.dt
+            # Off the field's edge there is no ground: the episode ends there as a time-out.
+            timeout = timeout | self.terrain.outside(truth["axle"][:2])
         done = jp.maximum(terminated, timeout.astype(jp.float32))
         obs = {"actor": self._actor_obs(obs_history),
                "critic": self._critic_obs(parts, truth, info, model_params)}
@@ -1561,6 +1625,8 @@ class SandroEnv:
             metrics["goal_reached"] = reached.astype(jp.float32)
         if self.has_pillars:
             metrics["clearance"] = jp.minimum(truth["obstacle_clearance"], 2.0)
+        if self.is_field:
+            metrics["terrain_level"] = info["tile_level"].astype(jp.float32)
         metrics = {k: jp.where(diverged, 0.0, v) for k, v in metrics.items()}
         return State(data=data, obs=obs, reward=reward, done=done, terminated=terminated,
                      cat_delta=cat_delta, info=info, metrics=metrics)
@@ -1573,7 +1639,8 @@ class SandroEnv:
                 + (["gait_edge"] if self.has_gait and self.gait["at_edges"] else [])
                 + (["jump_active", "clearance_min"] if self.has_jump else [])
                 + (["goal_distance", "goal_reached"] if self.has_goal else [])
-                + (["clearance"] if self.has_pillars else []))
+                + (["clearance"] if self.has_pillars else [])
+                + (["terrain_level"] if self.is_field else []))
 
     # ------------------------------------------------------------ task terms
     def _terminated(self, truth, info=None):

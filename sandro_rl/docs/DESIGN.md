@@ -3507,6 +3507,12 @@ evaluator has moved a little since; what was not looked for.)
 
 ## 29. `agile_terrain_v8`: the everyday policy with the camera, in a staggered stance (2026-11-21)
 
+> **Depends on the box-edge contact setting** (section 39): the plank, steps and ledge
+> results in this section were run with MuJoCo's default multi-contact CCD, under which a
+> tyre at a box's top edge is pushed back horizontally. With single contacts they change
+> or reverse. The flat-floor results do not depend on it.
+
+
 Section 28: the robot carries the D435 now, and with its 99 g
 `agile_terrain_v6` crosses the plank course in 11 of 27 runs and
 `agile_terrain_v7` in 20. The aim here was the everyday policy refit to the
@@ -3940,6 +3946,12 @@ Means over the phases of the 12 comparison cases, old to new:
   Run one first.
 
 ## 33. `agile_terrain_v9` and `agile_terrain_v9s`: the everyday policy on the new model, and what the plank course measures (2026-12-17)
+
+> **Depends on the box-edge contact setting** (section 39): the plank, steps and ledge
+> results in this section were run with MuJoCo's default multi-contact CCD, under which a
+> tyre at a box's top edge is pushed back horizontally. With single contacts they change
+> or reverse. The flat-floor results do not depend on it.
+
 
 The owner's report after section 32: "the agile policy seemed to degrade
 quite a lot in the v8". No recording came with it. Read here as: v8 bought
@@ -4460,6 +4472,12 @@ than v9 behind it is the next test.
 
 ## 36. `agile_terrain_v10c`: an edge reflex, after CTBC (2026-12-18, not deployed)
 
+> **Depends on the box-edge contact setting** (section 39): the plank, steps and ledge
+> results in this section were run with MuJoCo's default multi-contact CCD, under which a
+> tyre at a box's top edge is pushed back horizontally. With single contacts they change
+> or reverse. The flat-floor results do not depend on it.
+
+
 Section 33 left the 2.5 cm plank to the operator: met square under the wheel
 speed limiter no policy with its wheels side by side crosses it, and
 `agile_terrain_v9s` does when 6 to 8 cm of split are held on the stick
@@ -4554,6 +4572,12 @@ the term of section 35 with the reflex; a trigger that works at full stick;
 the 3 to 6 cm steps.
 
 ## 37. `agile_terrain_v11`: the three strategies together, and whether that is a recipe (2026-12-21, not deployed)
+
+> **Depends on the box-edge contact setting** (section 39): the plank, steps and ledge
+> results in this section were run with MuJoCo's default multi-contact CCD, under which a
+> tyre at a box's top edge is pushed back horizontally. With single contacts they change
+> or reverse. The flat-floor results do not depend on it.
+
 
 Sections 34 to 36 each left one thing open. The reflex of section 36 crosses the 2.5 cm
 plank and its checkpoints creep by -0.036 to +0.038 rad/s and agree at 0.5 m/s in 9 of 17;
@@ -4927,3 +4951,124 @@ wheel actions, so the tyres are round feet.
 - GPU training is not bit-repeatable (section 6); the evaluator's recordings of
   `agile_terrain_v9s`, `fun_one_leg_v4`, `fun_hop_high` and `runs/agile_v11_a_ck300` are
   byte for byte those of the code before this section.
+
+## 39. A terrain field, and what an edge is in the simulator (2026-12-21, nothing trained)
+
+`env.terrain.type: field` (`field.py`) replaces the flat floor by tiles, one
+row per terrain type and one tile per level, as in legged_gym. Two mechanisms,
+because they collide differently. A height field, one for all worlds (1441 x
+841 nodes, 72 x 42 m at 5 cm), holds the smooth types; MuJoCo and MuJoCo Warp
+collide a tyre with it prism by prism under the tyre's bounding box, so the
+cell size is the cost and an edge in it is a ramp one cell long. A kit of 21
+mocap bodies per world (4 stair squares, 5 deck slabs, 8 debris blocks, 4
+friction domes) makes the sharp types on the world's tile at every reset. The
+floor plane does not collide. Off by default: ten existing configs compile to
+the same model bytes and step to the same state as before, and the model
+fingerprint is unchanged.
+
+Difficulty is d = level / (levels - 1), six levels by default
+(`field.params` overrides the ranges):
+
+| type | made of | level 0 to level 5 |
+|---|---|---|
+| flat | | |
+| rough | height field | +-3 mm to +-2 cm at 0.4 m wavelength, plus +-1 to +-5 mm node to node |
+| slope | height field | pyramid 3 to 15 degrees with a 1.2 m platform; its faces are side slopes when crossed |
+| valley | height field | the same, inverted |
+| humps | height field | raised-cosine rings, 1 to 5 cm high, 0.4 to 0.2 m long |
+| curbs | 2 box platforms | 0.8 to 5 cm (x 0.5-1 per episode); under the start 40 % of the time |
+| stairs | 4 nested squares, 0.3 m treads | rise 0.8 to 4 cm (x 0.6-1); start on top half the time |
+| gaps | deck of 5 slabs, 1.5 cm high | gap 1 to 7 cm (x 0.6-1), any yaw |
+| debris | 8 blocks 4-20 x 4-30 cm | 0.4 to 3 cm (x 0.4-1) |
+| friction | 4 domes 1.5 m across, mu 1.5, 0.35, 0.2, 0.1 | mu 0.2 from level 2, mu 0.1 from level 4 |
+| mixed | height field and boxes | rough, one hump, debris and one curb at 0.6 of their ranges |
+
+**Curriculum** (`field.curriculum`, after Rudin et al. 2021). A world keeps
+its type; at each episode's end its level goes up when the robot stayed up and
+covered 70 % of the commanded forward distance, down when it fell or covered
+under 35 %, and to a random level past the top. 70 and 35 because these
+policies drive about 85 % of a command on a flat floor. Episodes of 10 s in
+the proposed configs, since a level moves once per episode. The levels restart
+when a curriculum stage rebuilds the env or a run is resumed, and a robot can
+wander onto a neighbouring tile.
+
+**Critic.** `observation.critic_scan` appends the ground height ahead of and
+behind each wheel to the critic only; a blind checkpoint resumes with zero
+weights on the new inputs.
+
+**Edges.** MuJoCo 3.16 has multi-contact CCD on by default. A tyre 2 mm into
+the top edge of a 2.5 cm box, standing on the floor, then has the contact
+normal (1, 0, 0), on the CPU and in Warp's kernels; with the flag off both
+give (0.77, 0, -0.64), the geometry's. `terrain.multiccd: false` and
+`SANDRO_MULTICCD=0` (the evaluator) turn it off. Under single contacts an ice
+mat's edge of 3 mm felled every policy that crosses the same ice level with
+the ground, so the field's patches are domes and the courses' mats are let
+into the ground.
+
+**The plank and steps courses under single contacts**
+(`scripts/contact_runs.py`, `course_runs.py --hold 2`'s 27 runs in both
+settings; upright of 27, both tyres over the 2.5 cm plank in brackets; limiter
+19.5 rad/s):
+
+| | 0.5 m/s default | 0.5 m/s single | 0.7 m/s default | 0.7 m/s single |
+|---|---|---|---|---|
+| v6 | 0 (1) | 27 (27) | 0 (2) | 27 (27) |
+| v7 | 0 (4) | 25 (20) | 0 (0) | 27 (27) |
+| v8 | 27 (26) | 24 (24) | 26 (27) | 27 (27) |
+| v9 | 1 (2) | 23 (22) | 0 (0) | 27 (27) |
+| v9s, stick centred | 0 (0) | 18 (15) | 0 (0) | 27 (27) |
+| v9s, 6 cm split held | 26 (26) | 27 (25) | 27 (27) | 27 (27) |
+| `agile_v10cs_b_ck600` (reflex) | 27 (26) | 26 (26) | 27 (27) | 27 (27) |
+| `agile_v11_a_ck300` (all three) | 27 (27) | 27 (13) | 27 (27) | 27 (27) |
+| `agile_v10cs_b_ck600`, reflex off | 0 (0) | 25 (18) | 0 (0) | 27 (27) |
+| `agile_v11_a_ck300`, reflex off | 0 (0) | 24 (12) | 0 (0) | 27 (27) |
+
+The default reproduces sections 33, 36 and 37. So "met square, the 2.5 cm
+plank is not crossed under the limiter" is the default contact's: there the
+tyres stop 5 cm before the face, never lift, and spin at the limiter until the
+body is over; with single contacts they are 14 mm up after 0.08 s. The limiter
+hardly changes the single-contact counts (v9: 23 (22) with it, 22 (22)
+without). The reflex checkpoints, trained on the default contact, climb, roll
+back and fire their pulse on a plank they were already on: 1.2-1.6 s at the
+face against 0.5-0.8 s, and 8 to 18 of 27 over it in seven of eight
+checkpoints. On the 3-6 cm steps the direction reverses above 2.5 cm: v8 has
+the axle past the 4 cm plank in 25 runs with default contacts and in 4 with
+single ones (not traced). The course rows of sections 29, 33, 36, 37 and 38,
+and the curbs, stairs, gaps and mixed rows below, hold for the contact setting
+they were run with; the flat-floor rows do not depend on it. **Which setting
+the robot agrees with is not known: one run at a 2 cm edge met square at 0.5
+m/s would tell.**
+
+**Baseline** (`scripts/terrain_runs.py`, CPU evaluator, 0.5 m/s, heading
+held; upright of 6, in brackets also past the course's end):
+
+| course | v6 | v9 | v9s | v9s, 6 cm split held |
+|---|---|---|---|---|
+| rough, slope, side slope, debris | 6 (6) | 6 (6) | 6 (6) | 6 (6) |
+| humps (1-5 cm) | 3 (3) | 5 (5) | 4 (4) | 5 (1) |
+| curbs (1-4 cm), default; single | 0; 5 (0) | 0; 2 (0) | 0; 1 (0) | 5 (2); 5 (0) |
+| stairs (rise 1-3 cm), default; single | 0; 5 (2) | 0; 1 (0) | 0; 2 (0) | 6 (5); 5 (0) |
+| gaps (2-8 cm), default; single | 6 (3); 6 (6) | 6 (2); 6 (6) | 6 (3); 6 (6) | 6 (6); 6 (6) |
+| friction, default; single | 6 (6); 6 (6) | 5 (5); 4 (4) | 6 (6); 6 (6) | 6 (6); 6 (6) |
+| mixed, default; single | 6 (6); 6 (6) | 4 (4); 6 (6) | 2 (2); 6 (6) | 6 (6); 6 (6) |
+
+Rough ground, slopes to 15 degrees and debris to 3 cm are already crossed.
+What training has to beat: edges of 3 cm and up (falls, where stopping upright
+would do), 5 cm humps on the fitted plant, and mu 0.1 for v9.
+
+**Cost**, Warp's CPU device, 256 worlds, whole env step: v9's planks and hills
+294 ms, the field at 5 cm cells 480 ms (1.63 x). Carried to the GPU that would
+be about 58k env steps/s; not measured there.
+
+**Proposed, not launched**: `agile_terrain_v12t` (from v9),
+`agile_terrain_v12ts` (from v9s), `agile_terrain_v12tl` (v12t with
+`train.lipschitz` at 0.001), `agile_terrain_v12tc` (from the reflex
+checkpoint); all with the curriculum, the critic scan, 1500 iterations and
+`terrain.multiccd: false`. `stand_up_v4` and the `fun_*` policies stay on a
+flat floor (their leg hulls and height rewards need one).
+
+**Verified on the CPU only**: the field through MJX on Warp's CPU device, not
+on CUDA (`pytest tests/test_field.py -m gpu` is the check). Open: contact
+buffer overflow and steps/s at 6144 worlds; robots that leave their tile;
+levels lost at a resume; a field does not support goals, the range scanner,
+leg hulls or the JAX backend.
