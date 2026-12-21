@@ -610,3 +610,29 @@ def test_a_policy_drives_a_course_in_the_evaluator(tmp_path):
     assert code == 0 and float(rows[-1]["diag_truth_axle_x_m"]) > 0.8
     # On rough ground the wheel's height above the ground under its axle is not the flat floor's zero.
     assert max(abs(float(r["diag_truth_wheel_clearance_m"])) for r in rows) < 0.03
+
+
+def test_contact_runs_counts_a_run_under_either_contact_setting(tmp_path):
+    """scripts/contact_runs.py: one run of the steered plank course per contact setting, the
+    setting reaching the evaluator through SANDRO_MULTICCD, and no CSV left behind. With
+    its wheels side by side under the limiter agile_terrain_v9 meets the 2.5 cm plank, and
+    the tyres are lifted onto it within the time at its face only with single contacts
+    (the fitted plant, nominal latency, seed 1)."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import contact_runs
+    before = dict(os.environ)
+    try:
+        spec = f"{ROOT / 'policies' / 'agile_terrain_v9'}:wheel_speed_limit=19.5"
+        runs = {single: contact_runs.one((str(tmp_path), "plank0.5", single, spec, "fitted", "nominal", 1))
+                for single in (False, True)}
+    finally:
+        os.environ.clear()
+        os.environ.update(before)
+    assert not list(tmp_path.iterdir())
+    for run in runs.values():
+        assert run["reached"] and {"upright", "over", "wheel_rad_s", "dwell_s", "surge_m_s", "fell_x"} <= set(run)
+        assert run["passed"][:3] == [True, True, True] and run["passed"][3] == run["over"]
+        assert 17.0 < run["wheel_rad_s"] < 20.5                  # the tyres spin up to the limiter at the face
+    assert not runs[False]["over"] and runs[True]["over"]
+    table = contact_runs.cell(list(runs.values()))
+    assert table["reached"] == 2 and table["over"] == 1
