@@ -1,0 +1,19 @@
+# Experiment 4, step 1 (docs/DESIGN.md 37): agile_terrain_v10cs (the edge reflex on the
+# split channel, 24 planks) with agile_terrain_v10e's strictly left-right equivariant actor
+# in place of the mirror loss. The reflex's side, drawn per pulse, is the input that tells
+# the actor which axle to lead with: the split command is odd under the mirror (env.py,
+# "command"), so a pulse to the right in the mirrored observation is a pulse to the left.
+# Same parent as v10cs (agile_terrain_v9s), same steps, same iterations: the only
+# difference is the flag. The resumed network is v9s made symmetric, which is not v9s.
+#
+# Result (section 37, run agile_v11e_a): the creep is gone in all four checkpoints (-0.001
+# rad/s) and none meets the four criteria of scripts/recipe_screen.py: the steered course at
+# 0.5 m/s 23, 20, 21, 27 of 27, and a 33 Hz crossing of the whole loop (0.33) in the last two.
+#
+# Not deployed. The exported policy.onnx is a plain MLP of twice the width.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v11e.yaml --resume policies/agile_terrain_v9s --out runs/agile_v11e_a
+inherit: agile_terrain_v10cs.yaml
+
+train:
+  equivariant_actor: true

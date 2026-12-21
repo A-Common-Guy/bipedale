@@ -4552,3 +4552,170 @@ not run, on the argument that a mirror-symmetric actor cannot choose a side
 at a square edge; the equivariant actor of section 34 against the creep and
 the term of section 35 with the reflex; a trigger that works at full stick;
 the 3 to 6 cm steps.
+
+## 37. `agile_terrain_v11`: the three strategies together, and whether that is a recipe (2026-12-21, not deployed)
+
+Sections 34 to 36 each left one thing open. The reflex of section 36 crosses the 2.5 cm
+plank and its checkpoints creep by -0.036 to +0.038 rad/s and agree at 0.5 m/s in 9 of 17;
+the equivariant actor of section 34 takes the creep away; the gradient penalty of section 35
+quiets the loop and costs shove margin at 17.5 rad/s. This section puts them into one
+policy and counts how many checkpoints meet everything at once.
+
+**The count** (`scripts/recipe_screen.py`, new). A checkpoint passes when all four hold:
+
+- the plank course steered (`course_runs.py --hold 2`) under the 19.5 rad/s limiter, at 0.5
+  and at 0.7 m/s: upright in 27 of 27 at both, with both tyres over the 2.5 cm plank in at
+  least 25 (a policy that stops in front of the plank stays upright too, and one did);
+- no shove fall of 18 at full stick under the limiter;
+- both yaw tables at v6's or under (0.22 / 0.25) and no crossing of the whole loop without
+  the wheel filter;
+- creep within 0.010 rad/s driving straight on the fitted plant.
+
+Printed and not judged: the shoves at 17.5 rad/s, the gate behind the 3 Hz filter, and the
+course with the reflex's side turned (the left axle ahead).
+
+**The runs.** All from `agile_terrain_v9s`, as section 36's kept run was (its two resumes
+from a reflex checkpoint were worse); with the equivariant actor the resumed network is v9s
+made symmetric, which is not v9s (section 34). `agile_terrain_v10cs`'s task and steps, 600
+iterations, 18-20 min, checkpoints 300 to 600. Course cells: upright of 27.
+
+| run | config | what | 0.5 m/s | 0.7 m/s | left axle ahead, 0.7 m/s | shove falls at 17.5 | yaw tables | creep, rad/s | pass |
+|---|---|---|---|---|---|---|---|---|---|
+| `v10cs_b` | `v10cs` | the reflex alone (section 36) | 18, 27, 24, 27 | 27, 27, 26, 27 | 3, 24, 27, 0 | 0 in four | 0.10-0.16 / 0.13-0.21 | -0.002, -0.004, 0.000, -0.036 | 1 of 4 |
+| `v10cs_a` | `v10cs` | the same from a `v10c` checkpoint, iterations 400 and 600 | 27, 13 | 27, 26 | 10, 19 | 1, 0 | 0.10-0.17 / 0.12-0.18 | -0.012, -0.014 | 0 of 2 |
+| `v11e_a` | `v11e` | reflex, equivariant actor | 23, 20, 21, 27 | 25, 3, 27, 27 | 13, 1, 27, 27 | 0 in four | 0.09-0.14 / 0.10-0.17; whole loop 0.33 at 33 Hz in two | -0.001 in four | 0 of 4 |
+| `v11l_a` | `v11l`, 0.001 | reflex, penalty on the rates | 27, 27, 25, 27 | 27, 25, 24, 22 | 25, 0, 26, 23 | 0 in four | 0.04-0.11 / 0.05-0.13 | -0.026, -0.015, +0.002, -0.056 | 0 of 4 |
+| `v11l_b` | `v11l` (0.003) | | 27 in four | 27 in four | 27, 27, 10, 13 | 0 in four | 0.02-0.06 / 0.03-0.08 | +0.005, +0.028, -0.009, +0.016 | 2 of 4 |
+| `v11l_b1` | the same, seed 1 | | 23, 27, 27, 27 (none over the plank in the last) | 18, 24, 27, 27 | 26, 24, 0, 27 | 0 in four | 0.07-0.10 / 0.10-0.13 | +0.010, +0.037, +0.012, -0.028 | 0 of 4 |
+| `v11ls_a` | `v11ls` | 0.003 with the mirror loss at 4.0, plain actor | 27 in four | 6, 18, 16, 10 | 23, 10, 17, 16 | 0 in four | 0.08-0.14 / 0.10-0.17 | +0.003, +0.018, -0.007, +0.015 | 0 of 4 |
+| `v11_b` | `v11` (0.003) | all three | 27, 27, 27, 22 | 14, 13, 5, 0 | 7, 15, 9, 0 | 0, 2, 0, 0 | 0.13-0.18 / 0.15-0.17; 0.32 at 9.5 Hz in one | -0.001 in four | 0 of 4 |
+| `v11_a` | **`v11c`** (0.001) | all three | 27, 26, 27, 14 | 27 in four | 27 in four | 0 in four | 0.07-0.15 / 0.09-0.18 | -0.001 in four | 2 of 4 |
+| `v11_a1` | seed 1 | | 27 in four | 27, 27, 23, 27 | 27, 22, 14, 25 | 0, 2, 0, 0 | 0.10-0.18 / 0.12-0.19 | -0.001 in four | 3 of 4 |
+| `v11_a2` | seed 2 | | 26, 26, 19, 22 (none over the plank in the first) | 27, 0, 27, 1 | 27, 1, 27, 0 | 0 in four | 0.09-0.19 / 0.13-0.21 | -0.001 in four | 0 of 4 |
+| `v11_a3` | seed 3 | | 25, 0, 8, 0 | 3, 6, 0, 3 | 0, 11, 3, 9 | 0, 18, 0, 0 | 0.07-0.16 / 0.07-0.15 | -0.001 in four | 0 of 4 |
+
+No checkpoint of any `v11` run has a shove fall at 19.5 rad/s.
+
+- **Not a recipe.** `agile_terrain_v11c.yaml`: 5 of the first two seeds' 8 checkpoints meet
+  all four, and none of the next two seeds' 8: 5 of 16. On section 36's one criterion,
+  upright in 27 of 27 at 0.5 m/s, it is 6 of 16 where section 36 had 9 of 17. With the left
+  axle ahead as well, 3 of 16. The reflex alone: 1 of 6 on the four.
+- **The flat floor is a recipe now.** All 16: creep within 0.001 rad/s, both yaw tables
+  under v6's, no crossing of the whole loop without the filter, no shove fall at 19.5
+  rad/s. At 17.5 rad/s 14 of 16 have no fall; one has 2 and one, which cruises at 0.81 m/s,
+  18. What differs between checkpoints 100 iterations apart is the plank and nothing else.
+- **The equivariant actor does what section 34 found** (creep -0.001 rad/s in all 24
+  checkpoints that have it) and does not make the crossing agree: alone 1 of 4 on the course
+  row, and with the penalty at 0.003 the crossing at 0.7 m/s is lost (14, 13, 5, 0).
+- **The penalty at 0.003 without it** gave the one run in which every checkpoint crosses at
+  both speeds, with the quietest gate of any run (0.02-0.06 / 0.03-0.08, no crossing behind
+  3 Hz) and no shove fall at 17.5 rad/s; its second seed does not repeat the course, and the
+  creep moves from checkpoint to checkpoint as in section 36. The mirror loss at eight times
+  its weight (`v11ls`) does not hold the creep (+0.003 to +0.018) and costs the crossing at
+  0.7 m/s.
+- **The penalty neither tames the spin nor blunts the crossing.** The loss's own term falls
+  from 4.7 (v9s) to 1.8 at 0.001 and 0.9 at 0.003. At the plank the tyres still reach the
+  limiter: 19.3-19.5 rad/s, above 18.5 rad/s for 0.10-0.22 s, and the robot's speed in the
+  0.7 m after the face peaks at 0.65-0.79 m/s (course at 0.5 m/s) and 1.00-1.23 m/s (0.7
+  m/s), the same for `agile_v10cs_b_ck600`, `agile_v11l_b_ck300` and `agile_v11_a_ck300`
+  (27 runs each; the traces of three checkpoints, not of all).
+- **Section 36's kept checkpoint needs its side.** `agile_v10cs_b_ck600` with the left axle
+  ahead: 27 of 27 at 0.5 m/s and 0 of 27 at 0.7 m/s. Section 36 measured the other axle at
+  0.5 m/s only.
+- **The mean of a run's checkpoints** (`scripts/average_checkpoints.py`, new; Izmailov et
+  al. 2018) is no better than its best one: 1 of 7 runs' means passes.
+- The mirror and the pulse: the split command is odd under the mirror in every stacked
+  frame, the pitch rate even, the wheel speeds swapped, so the mirrored observation is that
+  of the reflex with the other side (`tests/test_recipe.py`).
+
+**`runs/agile_v11_a_ck300`** (`agile_terrain_v11c.yaml`, seed 0, iteration 300) is kept. The
+rows of sections 33 and 36; course cells are upright of 27 (both tyres over the 2.5 cm
+plank), steered, limiter 19.5 rad/s unless said:
+
+| | v6 | v9 | v9s (stick centred) | `agile_v10cs_b_ck600` | `agile_v11_a_ck300` |
+|---|---|---|---|---|---|
+| Standing pitch, rad (MJCF, nominal) | +0.025 | +0.009 | -0.010 | -0.011 | +0.013 |
+| Stagger standing, m | 0.000 | 0.000 | 0.000 | 0.000 | 0.000 |
+| Lowest height held (`default`), m | 0.120 | 0.120 | 0.091 | 0.092 | 0.086 |
+| Pitch RMS, fitted, rad | 0.012-0.015 | 0.011-0.014 | 0.011-0.015 | 0.014-0.016 | 0.013-0.020 |
+| Yaw error, fitted, rad/s | 0.033-0.041 | 0.022-0.028 | 0.021-0.031 | 0.027-0.030 | 0.021-0.029 |
+| Speed error, fitted, m/s | 0.084-0.106 | 0.074-0.096 | 0.076-0.097 | 0.080-0.105 | 0.083-0.107 |
+| Yaw creep straight, fitted, rad/s; off the line | +0.017; 0.55 m | +0.006; 0.23 m | +0.017; 0.27 m | -0.036; 0.66 m | -0.001; 0.01-0.03 m |
+| Straight on the MJCF: heading turned in 8 s, rad | -0.53 to +0.10 | -1.16 to +0.04 | +0.05 | -0.16 | -0.01 |
+| Turn at 1.5 rad/s and 0.5 m/s, fitted: left; right, rad/s | 1.55; 1.52 | 1.54; 1.51 | 1.56; 1.50 | 1.59; 1.64 | 1.60; 1.61 |
+| Mirrored turns, left minus right, rad/s: standing; driving | +0.026; +0.029 | +0.002; +0.025 | +0.034; +0.056 | -0.012; -0.051 | +0.005; -0.006 |
+| Forward speed in the driving turn, left / right, m/s | 0.47 / 0.43 | 0.43 / 0.40 | 0.41 / 0.38 | 0.45 / 0.40 | 0.45 / 0.40 |
+| Gate, no filter: yaw tables; whole loop | 0.22 / 0.25; none | 0.20 / 0.22; none | 0.13 / 0.17; none | 0.14 / 0.18; none | 0.07 / 0.09; none |
+| Behind the 3 Hz filter: yaw table, whole loop | 0.20, 0.36 | 0.12, none | 0.08, none | 0.09, 0.36 at 25.5 Hz | 0.11, none |
+| Shove falls of 18 at 19.5 rad/s (largest tilt, rad) | 3 | 0 (0.20) | 0 (0.24) | 0 (0.21) | 0 (0.21) |
+| Limiter off | 0 | 0 | 0 | 0 | 0 |
+| Limiter 17.5 rad/s: full stick; 0.8 of it | 17; 1 | 3; 0 | 0; 0 | 0; 0 | 0; 0 |
+| Cruise at full stick, m/s; stop from it | 0.85 (0.84-0.98); 0.40 m | 0.78 (0.76-0.84); 0.37 m | 0.74; 0.37 m | 0.75; 0.38 m | 0.70 (0.69-0.71); 0.37 m |
+| `--compare` of 12; `standard_runs.py` of 48 | 12; 48 | 12; 48 | 12; 48 | 12; 48 | 12; 48 |
+| Wheel effort RMS, MJCF, nominal / slow SPI, Nm; peak | 0.44 / 2.43; 28 / 50 Hz | 0.48 / 2.22; 28 / 50 Hz | 0.28 / 0.33; none | 0.32 / 0.31; none | 0.23 / 0.23; none |
+| Worst wheel torque RMS, slow SPI IMU, MJCF, Nm | 10.7 | 10.1 | 1.0 | 0.6 | 0.5 |
+| Wheel effort RMS, fitted, Nm; 5-15 Hz share | 0.13-0.15; 0.26-0.27 | 0.14-0.17; 0.30-0.31 | 0.13-0.16; 0.22-0.26 | 0.13-0.15; 0.23-0.27 | 0.16-0.18; 0.28-0.33 |
+| Course at 0.3 m/s | 5 (2) | 16 (2) | 21 (0) | 23 (0) | 22 (0) |
+| 0.4 m/s | 4 (2) | 13 (5) | 19 (1) | 21 (18) | 26 (24) |
+| 0.5 m/s | 0 (1) | 1 (2) | 0 (0) | 27 (26) | 27 (27) |
+| 0.6 m/s | 0 (0) | 0 (0) | 0 (0) | 27 (27) | 27 (27) |
+| 0.7 m/s | 0 (2) | 0 (0) | 0 (0) | 27 (27) | 27 (27) |
+| 0.85 m/s | 0 (5) | 1 (2) | 0 (0) | 10 (20) | 24 (26) |
+| limiter off | 19 (27) | 25 (27) | 22 (27) | 26 (27) | 27 (26) |
+| behind the 3 Hz filter | 0 (4) | 0 (4) | 0 (0) | 27 (27) | 27 (27) |
+| oblique 0.1 rad left / right | 12 (13) / 10 (11) | 23 (24) / 8 (10) | 14 (15) / 17 (24) | 24 (20) / 25 (11) | 26 (27) / 27 (27) |
+| nobody steering, 0.5 m/s, limiter 19.5 rad/s for all | 8 (3) | 3 (1) | 0 (0) | 27 (9) | 27 (25) |
+| steps course (over the 6 cm plank) | 3 (0) | 0 (0) | 0 (0) | 11 (0) | 9 (0) |
+| reflex taken away, 0.5; 0.7 m/s | | | | 0 (0); 0 (0) | 0 (0); 0 (0) |
+| the left axle ahead, 0.5; 0.7 m/s | | | | 27 (27); 0 (0) | 27 (27); 27 (27) |
+| six more seeds (4 to 9), upright of 54: 0.5; 0.7 m/s | | | | 54; 54 | 54; 52 |
+| Pulses in the manners runs (30); at full stick with the shoves (18) | | | | 0; 0 | 0; 0 |
+| Runs of 18 with a pulse at the shove from behind, 0.5; 0.7 m/s (falls) | | | | 12; 8 (0) | 16; 3 (0) |
+
+The `--compare` cells of the first four columns are those of sections 33 and 36; the rest
+was measured on this day.
+
+- **Better than section 36's checkpoint** where the equivariant actor reaches: straight
+  (0.01-0.03 m off the line after 3.5 m), the same turn both ways, either axle ahead, met at
+  an angle (26 and 27 where it had 24 and 25 with 20 and 11 over the plank), and with nobody
+  steering it stays on the planks (25 over the last one; 9). At 0.4 and at 0.85 m/s 26 and
+  24 where it had 21 and 10. No crossing behind the 3 Hz filter, and yaw tables of
+  0.07 / 0.09.
+- **What it costs**: pitch RMS up to 0.020 rad on the fitted plant (v9s 0.015), 0.70 m/s at
+  full stick (v9s 0.74), wheel effort on the fitted plant 0.16-0.18 Nm with 0.28-0.33 of it
+  at 5-15 Hz (v9s 0.13-0.16, 0.22-0.26), and a network twice as wide (section 34).
+- **What it is not**: nothing at 0.3 m/s (it stops in front of the plank and stays up in
+  22), nothing on the 3 to 6 cm steps, and not exact: with six more seeds it falls after
+  the plank in 2 runs of 54 at 0.7 m/s.
+- The stick's split is still there: `stride_runs.py` no fall in 18, the splits held as
+  asked, +-14.6 cm when the stick is thrown end to end; with 6 cm held on the stick 27 (25).
+- A pulse at the shove from behind in 16 of 18 runs at 0.5 m/s, as in section 36; no fall.
+- Its `meta.json` is the run's last (iteration 600), as `screen_checkpoints.sh` copies it;
+  the weights are `runs/agile_v11_a/checkpoint_00300.msgpack`.
+
+Kept: `runs/agile_v11_a_ck300`; second, `runs/agile_v11_a1_ck300` (yaw tables 0.14 / 0.18, a
+crossing of 0.32 behind the 3 Hz filter); with a plain network, `runs/agile_v11l_b_ck300`
+(yaw tables 0.04 / 0.05, creep +0.005 rad/s, 9 and 12 at an angle).
+
+**For the robot** nothing is built, and section 36's list stands: `reflex.step` in
+`RlPolicyController` with its numbers from `policy.json`, a side, and first the measurement
+of section 33 (do the drives limit their speed in MIT mode). The folded network has not been
+timed on the Pi.
+
+**Assumptions and open issues**
+
+- Seeds 2 and 3 were run after the first two had given 5 of 8; both counts are given for
+  that reason.
+- Why the crossing at 0.7 m/s is lost with the equivariant actor at 0.003 and not at 0.001
+  was not looked for. A plain actor may lean on one side (section 36's checkpoint does);
+  that was not tested.
+- That the falls are still those of section 36, after the plank when the spun-up tyre
+  grips, is read from the surge speeds, not from each fall.
+- The evaluator's sensor noise is nominal; the pulses at a shove may differ on the robot.
+- Not run: a second seed of `agile_terrain_v11.yaml`, the resume from
+  `runs/agile_v10cs_b_ck600`, the lag sweep, `sim_ringing.py`, the pulses in the standard
+  runs, videos.
+- Open: what makes the crossing itself reproducible. The tyres reach the limiter in every
+  crossing of every checkpoint looked at; a reflex that also holds the wheel targets
+  (`agile_terrain_v10ct.yaml`) was the best met at an angle in section 36 and has not been
+  tried with the equivariant actor.

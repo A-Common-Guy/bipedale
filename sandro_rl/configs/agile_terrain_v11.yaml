@@ -1,0 +1,17 @@
+# Experiment 4, step 3 (docs/DESIGN.md 37): the three strategies of sections 34 to 36 in
+# one candidate everyday policy: the edge reflex on the split channel (v10cs), the strictly
+# equivariant actor (v10e) and the gradient penalty on the rate channels (v10l).
+# From agile_terrain_v9s; the resumed network is v9s made symmetric, which is not v9s.
+#
+# Result (section 37, run agile_v11_b): 0 of 4. Straight (-0.001 rad/s) and upright at
+# 0.5 m/s, and the crossing at 0.7 m/s is lost (14, 13, 5, 0 of 27). agile_terrain_v11c.yaml,
+# the same at 0.001, is the one whose checkpoint is kept.
+#
+# Not deployed. The exported policy.onnx is a plain MLP of twice the width.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v11.yaml --resume policies/agile_terrain_v9s --out runs/agile_v11_a [--set seed=1]
+#     ... --set train.lipschitz.coef=0.001      the milder weight
+inherit: agile_terrain_v11l.yaml
+
+train:
+  equivariant_actor: true

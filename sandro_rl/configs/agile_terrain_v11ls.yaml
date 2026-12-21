@@ -1,0 +1,19 @@
+# Experiment 4 (docs/DESIGN.md 37): agile_terrain_v11l (the edge reflex with the gradient
+# penalty on the rate channels at 0.003) with the mirror loss at eight times its weight
+# (4.0; 0.5 since section 4), and a plain actor. agile_terrain_v11l crosses the 2.5 cm plank
+# at 0.5 and at 0.7 m/s in every checkpoint and creeps in yaw by -0.009 to +0.027 rad/s from
+# one checkpoint to the next; the strictly equivariant actor (agile_terrain_v11.yaml) takes
+# the creep away and the crossing at 0.7 m/s with it. This asks for the symmetry harder
+# without changing the network that is resumed.
+#
+# Result (section 37, run agile_v11ls_a): 0 of 4. The creep is +0.003, +0.018, -0.007 and
+# +0.015 rad/s, no better than at 0.5, and the course at 0.7 m/s falls in 9 to 21 runs.
+#
+# Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v11ls.yaml --resume policies/agile_terrain_v9s --out runs/agile_v11ls_a [--set seed=1]
+#     uv run python scripts/recipe_screen.py runs/agile_v11ls_a 300 400 500 600
+inherit: agile_terrain_v11l.yaml
+
+train:
+  symmetry_coef: 4.0

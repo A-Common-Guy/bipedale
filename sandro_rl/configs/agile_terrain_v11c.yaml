@@ -1,0 +1,19 @@
+# Experiment 4 (docs/DESIGN.md 37): agile_terrain_v11 (the edge reflex, the equivariant
+# actor, the gradient penalty on the rate channels) with the penalty at 0.001 instead of
+# 0.003: section 35's milder weight, which kept the shove margin under a limiter at 17.5
+# rad/s where 0.003 lost it. The same as agile_terrain_v11.yaml --set train.lipschitz.coef=0.001.
+#
+# Result (section 37): four seeds, 16 checkpoints. All 16: no shove fall at 19.5 rad/s, the
+# gate under v6's with no crossing, creep within 0.001 rad/s. The steered course at 0.5 and
+# 0.7 m/s in 27 of 27: 2, 3, 0 and 0 of each seed's four, so 5 of 16 meet all four criteria
+# (the reflex alone: 1 of 6). Not a recipe. runs/agile_v11_a_ck300 (seed 0) is kept.
+#
+# Not deployed. The exported policy.onnx is a plain MLP of twice the width.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v11c.yaml --resume policies/agile_terrain_v9s --out runs/agile_v11_a [--set seed=1]
+#     uv run python scripts/recipe_screen.py runs/agile_v11_a 300 400 500 600
+inherit: agile_terrain_v11.yaml
+
+train:
+  lipschitz:
+    coef: 0.001

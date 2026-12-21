@@ -1,0 +1,22 @@
+# Experiment 4, step 2 (docs/DESIGN.md 37): agile_terrain_v10cs (the edge reflex, 24
+# planks) with agile_terrain_v10l's gradient penalty on the rate channels (the gyro, the
+# leg and the wheel velocities, all four stacked frames). The question: does a lower gain
+# on the wheel and gyro rates tame the spin and the surge after the plank, or blunt the
+# reaction the crossing needs. Same parent as v10cs (agile_terrain_v9s), same steps.
+#
+# Result (section 37): at 0.003 the first seed crosses in 27 of 27 at 0.5 and 0.7 m/s in all
+# four checkpoints, with no shove fall at 19.5 or 17.5 rad/s and yaw tables of 0.02-0.06, and
+# creeps by -0.009 to +0.028 rad/s (2 of 4 meet all four criteria); the second seed 0 of 4.
+# At 0.001: 0 of 4. The tyres still reach the limiter at the edge and the surge after it is
+# the same: the term neither tames the spin nor blunts the crossing.
+#
+# Not deployed.
+#
+#     uv run python -m sandro_rl.train configs/agile_terrain_v11l.yaml --resume policies/agile_terrain_v9s --out runs/agile_v11l_b
+#     ... --set train.lipschitz.coef=0.001 --out runs/agile_v11l_a      the milder weight
+inherit: agile_terrain_v10cs.yaml
+
+train:
+  lipschitz:
+    coef: 0.003
+    weights: {default: 0.0, gyro: 1.0, leg_vel: 1.0, wheel_vel: 1.0}
